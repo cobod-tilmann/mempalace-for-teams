@@ -154,6 +154,76 @@ need revisiting at that point.
 
 ---
 
+## Decision 5 — Many teams, divisions, enterprise: the scope ladder
+
+The team edition must scale past one team to a whole enterprise — many teams,
+teams-of-teams (divisions), and enterprise-wide knowledge — without per-team
+servers or a federation. The key move: **separate the two jobs `tenant` was
+doing.**
+
+- `tenant` = the **enterprise** (the company). One enterprise = one deployment =
+  one hard isolation wall. (If productised for multiple customers, tenant =
+  customer; until then there is exactly one.)
+- Visibility *within* the enterprise is a **scope ladder**, not a flat
+  private/team flag.
+
+**The scope ladder.** Every drawer has an `owner` plus a `scope`:
+
+```
+private  ->  team:<id>  ->  div:<id>  ->  org:<id>
+```
+
+- `private` = owner only (`owner == me`).
+- the rest are **group ids straight from the OIDC `groups` claim**. The IdP is
+  the org chart; the server stores no separate tree.
+
+Read rule — one mechanism for every level:
+
+```
+visible if  owner == me  OR  scope ∈ my_groups
+```
+
+**Rollup is automatic, because tokens carry the full group set.** A payments
+engineer's token lists `[team:payments, div:retail, org:acme]`. So a drawer
+scoped to `div:retail` is visible to everyone whose token contains that division
+group — i.e. all teams under it — with no server-side tree walk. "Publish to the
+division" fans down to the division for free. (This assumes the IdP emits
+ancestor groups, the standard config; if it does not, server-side hierarchy
+expansion becomes necessary — deferred, below.)
+
+**Symbolic levels, resolved server-side.** A caller says
+`scope = "private" | "team" | "division" | "enterprise"` — symbolic, not a raw
+group id. The server resolves the symbol to *that caller's* group of the matching
+type, using a naming convention on group ids (`team:` / `div:` / `org:`). So an
+agent says "publish this to the division" and never needs to know the concrete
+id. (Edge: a caller in two divisions makes "division" ambiguous → require an
+explicit group id in that case.)
+
+**Write policy tightens as scope widens.** Reading at any level you belong to is
+open; *publishing* is gated harder the wider you go. `TeamPolicy` generalises to
+per-level writer groups: anyone may publish to their own team; only e.g.
+`div-publishers` to a division; only `knowledge-stewards` to the enterprise. A
+wider blast radius needs a higher bar.
+
+**Topology: one enterprise server, not per-team.** Per-team servers re-create the
+problem — enterprise knowledge has nowhere to live and cross-team search/linking
+becomes an N-server federation. One deployment + group-scoped ACL gives the whole
+hierarchy in one index: a single query spans every level you are entitled to, and
+an enterprise drawer can be tunnel-linked to a team drawer because they share a
+palace.
+
+**Start simple:**
+- One scope per drawer (one audience). Re-file/duplicate if something genuinely
+  needs two unrelated audiences; no multi-scope lists yet.
+- Flat IdP groups (emit ancestors); no server-side org tree.
+- Deferred: server-side hierarchy expansion (parents see children when the IdP
+  does *not* emit ancestors); multi-scope drawers. Add only on real need.
+
+The current skeleton's flat `private | team` is the special case of this ladder
+where the only group level is the team. Generalising = swap the `visibility` enum
+for a resolved `scope`, and change the read clause from `visibility == team` to
+`scope ∈ my_groups`. Engine and transport are unchanged.
+
 ## Architecture
 
 ```

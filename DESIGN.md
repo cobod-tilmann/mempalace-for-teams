@@ -1,0 +1,196 @@
+# Design — MemPalace for Teams
+
+This document records the decisions that shape the team edition and the reasoning
+behind them. It is the durable counterpart to the code: read it before changing
+the tenancy model or the auth layer.
+
+## Problem
+
+The single-user [MemPalace](https://github.com/MemPalace/mempalace) is, by design,
+a trivial local tool: one palace, no identity, wide-open on localhost. It already
+speaks MCP over a **stateless streamable-HTTP transport** (a single JSON-RPC
+`POST /mcp` endpoint plus a `GET /health` probe). That transport is the only part
+of "make it a team server" that was genuinely fiddly, and it already exists.
+
+What does *not* exist, and is the entire job of this repo:
+
+1. **Identity** — who is calling. Today: nobody knows.
+2. **Server-enforced isolation** — user A must not read user B's drawers, even by
+   forging a filter. Trust-the-client is unacceptable for a shared deployment.
+3. **A visibility model** — private per-user memory *and* shared team knowledge.
+4. **Multi-user-scale storage and embeddings.**
+5. **An always-on host** instead of a personal machine.
+
+## Non-goals (for this repo)
+
+- Changing the personal MemPalace tool. It stays single-user and simple. This is
+  why the team edition is a *separate* repo with a *separate* product surface.
+- Re-implementing the memory engine. The core (vector store, search, knowledge
+  graph) is consumed as a dependency.
+
+---
+
+## Decision 1 — Authentication: OIDC / JWT bearer, provider-agnostic
+
+**Decision.** Authenticate every request with a bearer token. The production
+verifier validates a signed **JWT against an OIDC issuer's JWKS**; the principal's
+subject (`sub`) becomes the drawer `owner`, and a groups claim drives the
+team-write policy. The verifier is **pluggable and provider-agnostic** — Okta,
+Auth0, Cognito, Entra ID, or any OIDC-compliant issuer.
+
+A second verifier, **`static`**, maps opaque tokens to identities from a secret
+table. It needs no identity provider and is the path for an initial small-team
+pilot and for the test suite. Both verifiers yield the same `Principal`, so
+swapping them changes nothing downstream.
+
+**Why JWT over "something simpler".** A bearer-JWT is the only option that is both
+*stateless* and *enforceable*:
+
+- Stateless: the server verifies the signature against cached JWKS keys and reads
+  the claims. No session store, no sticky sessions → the server scales
+  horizontally behind a load balancer (which matters for the Kubernetes target).
+- Enforceable: identity is cryptographically bound to the token, not asserted by
+  the client in a body field.
+
+A shared API key or "trust an `X-User` header" fails the isolation requirement
+the moment two users share a deployment.
+
+**Phasing.** Pilot runs `static` auth (a handful of tokens, no IdP). Production
+flips `auth_mode` to `oidc`. No other code changes.
+
+---
+
+## Decision 2 — Data model: one palace, per-drawer ACL
+
+**Decision.** Keep **one** MemPalace collection. Enforce isolation with three
+**server-controlled** metadata fields on every drawer, plus a scope clause the
+server always ANDs into reads:
+
+```
+owner       = principal.sub          # who wrote it
+tenant      = principal.tenant       # the hard isolation boundary
+visibility  = "private" | "team"     # private = owner-only; team = whole tenant
+```
+
+Read scope (server-built, client cannot remove it):
+
+```
+tenant == me  AND  ( (visibility == private AND owner == me)  OR  visibility == team )
+                AND  <optional client wing/room filters, narrow-only>
+```
+
+Write rules: the server **strips** any client-supplied `owner`/`tenant`/
+`visibility` and **re-derives** them from the verified token. `visibility`
+defaults to `private`; publishing `team` is gated by a write policy (a group
+check). The client cannot self-assign ownership, tenant, or shared visibility.
+
+**Why one-palace-with-ACL over a palace-per-user.**
+
+- The engine is *already* a single collection keyed by metadata, and its search
+  path *already* filters with a metadata `where` clause. Per-drawer ACL reuses
+  that exact mechanism — minimal new code, one embedding index.
+- Shared team knowledge — the entire reason a team wants this — is cheap: a `team`
+  drawer is one row everyone in the tenant can search. With separate palaces,
+  shared search becomes a cross-palace fan-out/merge, and you still have to ACL
+  the shared palace as a special case.
+- Isolation does **not** depend on munging wing names. Because `owner`/`tenant`
+  are separate metadata, two users can safely reuse the same logical wing name
+  (`notes`, `decisions`, …) with zero collision.
+
+**Forge-resistance** is the crux, and it is structural: client `wing`/`room`
+filters are *appended to the same `AND`* as the ownership clause, so they can only
+shrink the result set. There is no argument a client can pass that removes the
+`owner == me OR visibility == team` term. The acceptance test proves this
+(`tests/test_isolation_acceptance.py`).
+
+**Scaling lever (documented, not built).** At large scale, escalate from one
+collection to **one collection per *tenant*** (not per user). That bounds index
+size per team and lets a noisy tenant be isolated/migrated independently, while
+keeping the same per-drawer ACL within a tenant. This is a config/engine change,
+not a model change.
+
+---
+
+## Decision 3 — Vendor the core, do not fork
+
+**Decision.** Depend on the published `mempalace` package for the engine
+primitives (the ChromaDB backend, input sanitisers, the knowledge graph).
+Re-implement only the thin transport + dispatch, with tenancy woven through.
+
+**Why.** The core MCP dispatch is small, but its handlers use process-global
+singletons and carry no identity — they cannot be called per-tenant as-is. The
+clean port is: reuse the *library*, re-implement the ~150 lines of *transport and
+dispatch* so that every tool runs inside a per-request context carrying the
+verified principal. Forking would mean maintaining a divergent copy of the whole
+engine forever; vendoring keeps the personal tool lean (the explicit reason for a
+separate repo) and lets the team edition pick up upstream fixes.
+
+`engine.py` is the **only** module that imports `mempalace`, and it is
+deliberately **ACL-agnostic**: it takes an already-scoped `where` clause and
+already-stamped metadata and just executes them. All security logic stays in the
+pure, testable `tenancy/` package.
+
+---
+
+## Decision 4 — Hosting: AWS EKS (design-compatible, not built here)
+
+**Decision.** The eventual host is **AWS EKS** (managed Kubernetes). This repo
+keeps the design EKS-compatible but does **not** build the deployment yet (see
+`deploy/README.md` for the deferred plan).
+
+EKS-compatibility constraints honoured by the code today:
+
+- **Containerisable** — no host-specific paths; everything via env/config.
+- **Stateless HTTP** — identity rides in on each token; no shared session store,
+  so replicas scale horizontally behind a Service/ALB.
+- **Externalised config and secrets** — issuer/JWKS URL, the static-token table,
+  the palace path, and the team-write policy are all env-vars / mounted files,
+  never baked into the image.
+
+Open storage question deferred to deployment: a single shared collection across
+replicas wants shared read-write persistence (e.g. EFS) or the per-tenant-
+collection escalation above; an embedded ChromaDB file is single-writer and will
+need revisiting at that point.
+
+---
+
+## Architecture
+
+```
+            ┌──────────────────────── MemPalace for Teams ────────────────────────┐
+ client ──► │  BearerAuthMiddleware ─► /mcp route ─► dispatch ─► tenant-aware tool │
+  (MCP,     │        │  verify token        │ build       │ JSON-RPC    │  build    │
+  bearer    │        ▼                      ▼ ToolContext ▼             ▼  where /  │
+  JWT)      │   TokenVerifier          Principal      TOOLS registry   stamp meta  │
+            │   (static | oidc)                                          │         │
+            │                                                            ▼         │
+            │                                              engine.py (ACL-agnostic)│
+            └────────────────────────────────────────────────────────────│────────┘
+                                                                           ▼
+                                                          vendored MemPalace core
+                                                          (ChromaDB collection)
+```
+
+- **`auth/`** turns a token into a verified `Principal`. Nothing downstream
+  trusts anything about identity except the `Principal`.
+- **`tenancy/`** is pure logic: `build_read_where` (the scope clause) and
+  `build_write_metadata` (server-stamped fields) + the team-write `policy`.
+- **`server/`** is the transport: middleware, dispatch, and the tool handlers
+  that glue `tenancy` to `engine`.
+- **`engine.py`** executes scoped queries against the vendored core.
+
+## Deferred (tracked as follow-on work)
+
+- **KG / diary / tunnel tools.** The upstream server exposes knowledge-graph,
+  agent-diary, and cross-wing tunnel tools. Each needs the same tenancy treatment
+  (owner/tenant scoping) before exposure and is intentionally out of this
+  skeleton.
+- **Hybrid search reuse.** The core search blends BM25 + vector ranking but its
+  entry point takes only wing/room, not an arbitrary ACL `where`. The team edition
+  currently issues a scoped vector query directly. Reusing the core's hybrid
+  ranker safely needs an ACL-`where` passthrough added upstream; until then the
+  team edition does not get BM25 re-ranking.
+- **Deployment.** Containerisation and Kubernetes manifests (see `deploy/`).
+- **Audit log.** The upstream server has a write-ahead log; the team edition
+  should log writes *with the principal* for a team audit trail.
+- **Storage at scale.** Per-tenant collections + shared-RW persistence.

@@ -1,0 +1,38 @@
+# MemPalace for Teams — example config file.
+# Copy to `config.yaml` (gitignored) and edit. Env vars override these values.
+#
+# Run with:  mempalace-teams --config config.yaml
+
+# ── Transport / storage ──────────────────────────────────────────────────────
+host: 127.0.0.1
+port: 8770
+mcp_path: /mcp
+palace_path: ./.mempalace-teams/palace
+collection_name: mempalace_drawers
+
+# ── Auth ─────────────────────────────────────────────────────────────────────
+# "static" for a no-IdP pilot, "oidc" for production.
+auth_mode: static
+
+# Static mode — the token table is a SECRET. Prefer pointing at a separate file
+# (so it can be a mounted secret) over inlining it here:
+static_tokens_file: ./static_tokens.json
+
+# ...or inline for quick local dev only (NOT for anything shared):
+# static_tokens:
+#   tok-alice: { sub: alice, tenant: acme, groups: [eng, publishers] }
+#   tok-bob:   { sub: bob,   tenant: acme, groups: [eng] }
+
+# OIDC mode (when auth_mode: oidc) — provider-agnostic:
+# oidc_issuer: https://issuer.example.com/
+# oidc_jwks_url: https://issuer.example.com/.well-known/jwks.json
+# oidc_audience: mempalace-teams
+# oidc_sub_claim: sub
+# oidc_groups_claim: groups
+# oidc_tenant_claim: org_id        # omit to fall back to default_tenant
+
+# ── Tenancy ──────────────────────────────────────────────────────────────────
+# default_tenant: acme
+# Groups allowed to publish team-visible content. Empty/omitted = any tenant
+# member may publish (fine for a small trusted pilot; tighten for production).
+team_writer_groups: []

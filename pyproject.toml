@@ -1,0 +1,54 @@
+[project]
+name = "mempalace-for-teams"
+version = "0.1.0"
+description = "Multi-tenant, auth-enforcing team edition of the MemPalace semantic-memory MCP server."
+readme = "README.md"
+requires-python = ">=3.10"
+license = "MIT"
+keywords = ["ai", "memory", "mcp", "multi-tenant", "team", "oidc", "mempalace"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "Programming Language :: Python :: 3",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
+
+# The core engine is a DEPENDENCY, not a fork. The team layer adds auth +
+# tenancy on top of the published package.
+dependencies = [
+    "mempalace>=3.3",
+    "starlette>=0.37",
+    "uvicorn>=0.29",
+    "pyyaml>=6.0,<7",
+]
+
+[project.optional-dependencies]
+# OIDC / JWT verification (production auth path). Static-token auth needs none.
+oidc = ["PyJWT[crypto]>=2.8"]
+dev = ["pytest>=7.0", "ruff>=0.4.0", "httpx>=0.27"]
+
+[project.scripts]
+mempalace-teams = "mempalace_teams.__main__:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/mempalace_teams"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W"]
+ignore = ["E501"]
+
+[tool.ruff.format]
+quote-style = "double"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]

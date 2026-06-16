@@ -254,18 +254,32 @@ for a resolved `scope`, and change the read clause from `visibility == team` to
   that glue `tenancy` to `engine`.
 - **`engine.py`** executes scoped queries against the vendored core.
 
+## Implemented beyond the initial skeleton
+
+- **Diary tools** (`diary_write` / `diary_read`) — a per-principal journal stored
+  as private scoped drawers; never visible to another user.
+- **Knowledge-graph tools** (`kg_add` / `kg_query` / `kg_invalidate`). Decision:
+  triples are stored **in the same collection as scoped drawers**
+  (`type: kg_triple`), *not* in the core's single-tenant SQLite graph. This gives
+  facts the whole ACL model for free — they are tenant-isolated and can themselves
+  be private / team / division / enterprise scoped, with the same rollup as
+  drawers. (The core SQLite KG has no tenant dimension, so reusing it would have
+  meant bolting one on; storing triples as drawers is simpler and consistent.)
+- **Principal-tagged audit log** (`audit.py`) — every write records *who* did it,
+  for a team audit trail (distinct from the core's identity-blind write-ahead log).
+
 ## Deferred (tracked as follow-on work)
 
-- **KG / diary / tunnel tools.** The upstream server exposes knowledge-graph,
-  agent-diary, and cross-wing tunnel tools. Each needs the same tenancy treatment
-  (owner/tenant scoping) before exposure and is intentionally out of this
-  skeleton.
-- **Hybrid search reuse.** The core search blends BM25 + vector ranking but its
-  entry point takes only wing/room, not an arbitrary ACL `where`. The team edition
-  currently issues a scoped vector query directly. Reusing the core's hybrid
-  ranker safely needs an ACL-`where` passthrough added upstream; until then the
-  team edition does not get BM25 re-ranking.
+- **Tunnel / traverse tools.** Cross-wing links. Lower priority; when added they
+  must be scoped so a tunnel can never bridge two tenants (and ideally carry their
+  own scope like any drawer).
+- **Hybrid search wiring.** The ACL-`where` passthrough now exists in the core
+  searcher, but the team edition installs the *published* package and so still
+  issues a scoped vector-only query. Once a mempalace release carries the
+  passthrough, switch `engine.search` to the core hybrid `search_memories(where=…)`
+  and drop the reimplemented path. (No BM25 re-ranking until then.)
+- **KG temporal re-assertion.** `kg_invalidate` sets an end date, but re-adding an
+  invalidated triple hits the deterministic-id no-op; multiple validity intervals
+  per fact are not modelled yet.
 - **Deployment.** Containerisation and Kubernetes manifests (see `deploy/`).
-- **Audit log.** The upstream server has a write-ahead log; the team edition
-  should log writes *with the principal* for a team audit trail.
 - **Storage at scale.** Per-tenant collections + shared-RW persistence.

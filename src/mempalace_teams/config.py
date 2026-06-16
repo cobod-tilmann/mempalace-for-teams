@@ -36,6 +36,8 @@ class TeamsConfig:
     mcp_path: str = DEFAULT_MCP_PATH
     palace_path: str = DEFAULT_PALACE_PATH
     collection_name: str = DEFAULT_COLLECTION
+    # Append-only principal-tagged audit log. None = in-memory only (dev/tests).
+    audit_log_path: str | None = None
 
     # auth
     auth_mode: str = "static"  # "static" | "oidc"
@@ -72,6 +74,7 @@ class TeamsConfig:
             collection_name=_env(
                 "COLLECTION", data.get("collection_name", DEFAULT_COLLECTION)
             ),
+            audit_log_path=_env("AUDIT_LOG_PATH", data.get("audit_log_path")),
             auth_mode=_env("AUTH_MODE", data.get("auth_mode", "static")),
             oidc_issuer=_env("OIDC_ISSUER", data.get("oidc_issuer")),
             oidc_jwks_url=_env("OIDC_JWKS_URL", data.get("oidc_jwks_url")),

@@ -166,6 +166,43 @@ class PalaceEngine:
                 break
         return out
 
+    def get_where(self, *, where: dict, limit: int = 100) -> list[dict]:
+        """Return drawers (id + content + metadata) matching ``where``.
+
+        Used by metadata-shaped reads (knowledge-graph triples, diary entries)
+        that filter on fields rather than doing a vector query.
+        """
+        col = self._get_collection()
+        res = col.get(where=where, include=["documents", "metadatas"], limit=limit)
+        ids = res.get("ids") or []
+        docs = res.get("documents") or []
+        metas = res.get("metadatas") or []
+        out = []
+        for i, did in enumerate(ids):
+            out.append(
+                {
+                    "drawer_id": did,
+                    "content": docs[i] if i < len(docs) else "",
+                    "metadata": (metas[i] or {}) if i < len(metas) else {},
+                }
+            )
+        return out
+
+    def update_metadata(self, *, drawer_id: str, where: dict, patch: dict) -> bool:
+        """Merge ``patch`` into a drawer's metadata, only if it matches ``where``.
+
+        The ``where`` guard is the ACL gate (e.g. owner-only), so a caller can
+        only update metadata on drawers they are permitted to.
+        """
+        col = self._get_collection()
+        if not col.get(ids=[drawer_id], where=where).get("ids"):
+            return False
+        cur = col.get(ids=[drawer_id], include=["metadatas"])
+        meta = (cur.get("metadatas") or [{}])[0] or {}
+        meta.update(patch)
+        col.update(ids=[drawer_id], metadatas=[meta])
+        return True
+
     def taxonomy(self, *, where: dict) -> dict[str, Any]:
         """Aggregate wing/room counts over everything visible under ``where``."""
         wings: dict[str, int] = {}

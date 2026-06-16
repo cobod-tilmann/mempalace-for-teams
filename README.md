@@ -113,11 +113,13 @@ PYTHONPATH=src python -m tests.test_isolation_acceptance
 ```
 src/mempalace_teams/
   auth/        principal, token verifiers (static + OIDC), bearer middleware
-  tenancy/     scoping (the isolation core) + team-write policy
-  server/      Starlette app, JSON-RPC dispatch, tenant-aware tool handlers
+  tenancy/     scope ladder (the isolation core) + per-level write policy
+  server/      Starlette app, JSON-RPC dispatch, tenant-aware tools
+               (drawers, search, diary, knowledge-graph)
   engine.py    ACL-agnostic adapter over the vendored MemPalace core
+  audit.py     principal-tagged write audit log
   config.py    env + YAML config (secrets externalised)
-tests/         scoping, verifier, and end-to-end isolation acceptance tests
+tests/         scoping, verifier, diary/KG/audit, and isolation acceptance tests
 deploy/        deployment notes (Kubernetes target — not built yet)
 ```
 

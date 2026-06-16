@@ -18,6 +18,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
+from ..audit import AuditLog
 from ..auth.middleware import BearerAuthMiddleware
 from ..auth.verifier import build_verifier
 from ..engine import PalaceEngine
@@ -39,6 +40,7 @@ def create_app(config) -> Starlette:
     verifier = build_verifier(config)
     engine = PalaceEngine(config.palace_path, config.collection_name)
     policy = ScopePolicy(config.scope_writer_groups)
+    audit = AuditLog(config.audit_log_path)
     mcp_path = _normalize_path(config.mcp_path)
 
     async def health(_request: Request) -> JSONResponse:
@@ -61,7 +63,7 @@ def create_app(config) -> Starlette:
                 status_code=400,
             )
 
-        ctx = ToolContext(principal=principal, engine=engine, policy=policy)
+        ctx = ToolContext(principal=principal, engine=engine, policy=policy, audit=audit)
 
         if isinstance(payload, list):
             responses = [r for item in payload if (r := handle_request(item, ctx)) is not None]

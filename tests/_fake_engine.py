@@ -105,6 +105,20 @@ class FakeEngine:
     def iter_metadata(self, *, where: dict, page: int = 1000) -> list[dict]:
         return [meta for (_c, meta) in self._docs.values() if where_matches(where, meta)]
 
+    def get_where(self, *, where: dict, limit: int = 100) -> list[dict]:
+        out = []
+        for did, (content, meta) in self._docs.items():
+            if where_matches(where, meta):
+                out.append({"drawer_id": did, "content": content, "metadata": dict(meta)})
+        return out[:limit]
+
+    def update_metadata(self, *, drawer_id: str, where: dict, patch: dict) -> bool:
+        entry = self._docs.get(drawer_id)
+        if not entry or not where_matches(where, entry[1]):
+            return False
+        entry[1].update(patch)
+        return True
+
     def taxonomy(self, *, where: dict) -> dict:
         wings, rooms, total = {}, {}, 0
         for meta in self.iter_metadata(where=where):

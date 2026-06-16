@@ -4,6 +4,32 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/), and the project aims to follow
 semantic versioning.
 
+## [0.3.0] — 2026-06-16
+
+Added the diary, knowledge-graph, and audit surface — all tenant- and
+scope-aware — bringing the tool count to 13.
+
+### Added
+- **Diary tools** `mempalace_diary_write` / `mempalace_diary_read`: a per-principal
+  journal stored as private scoped drawers (never visible to another user).
+- **Knowledge-graph tools** `mempalace_kg_add` / `mempalace_kg_query` /
+  `mempalace_kg_invalidate`: facts stored as scoped drawers (`type: kg_triple`) in
+  the same collection, so they get the full ACL model — tenant-isolated and
+  publishable at private/team/division/enterprise scope. `kg_invalidate` is
+  owner-only and sets an end date; `kg_query` returns active facts in scope.
+- **Principal-tagged audit log** (`audit.py`, `AuditLog`): every write records who
+  did it; wired into add/delete/diary/kg. Configurable via `audit_log_path`
+  (in-memory only when unset).
+- Engine: `get_where` (metadata reads) and `update_metadata` (guarded metadata
+  patch) on `PalaceEngine` and the test fake.
+- Tests: diary isolation, KG scope + direction + owner-only invalidation, and
+  audit attribution. Suite now 36 tests.
+
+### Design
+- KG triples live in the collection as scoped drawers rather than the core's
+  single-tenant SQLite graph — see `DESIGN.md` "Implemented beyond the initial
+  skeleton". Tunnel/traverse tools remain deferred.
+
 ## [0.2.0] — 2026-06-16
 
 Generalised the flat private/team visibility into the **enterprise scope ladder**

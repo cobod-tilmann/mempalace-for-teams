@@ -13,14 +13,22 @@ follow-on work — see DESIGN.md "Deferred").
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
+
 from ..tenancy.scoping import (
+    OWNER_KEY,
     SCOPE_KEY,
     SCOPE_PRIVATE,
+    TENANT_KEY,
     ScopeError,
     build_read_where,
     build_write_metadata,
 )
 from .context import ToolContext
+
+# Reserved wings for non-drawer record types, kept out of the user's wing space.
+_KG_WING = "kg"
+_DIARY_WING = "diary"
 
 # Names that would let a caller escape their tenant if mishandled. We validate
 # defensively here; production should delegate to mempalace.config.sanitize_name.
@@ -46,6 +54,25 @@ def _sanitize_name(value: str, field_name: str) -> str:
 
 def _err(message: str) -> dict:
     return {"error": message}
+
+
+def _audit(ctx: ToolContext, operation: str, target: dict) -> None:
+    """Record a write to the principal-tagged audit log (no-op if unconfigured)."""
+    if ctx.audit is not None:
+        ctx.audit.record(ctx.principal, operation, target)
+
+
+def _owner_where(ctx: ToolContext) -> dict:
+    """Owner-only guard clause: same tenant AND same owner."""
+    return {"$and": [{TENANT_KEY: ctx.principal.tenant}, {OWNER_KEY: ctx.principal.sub}]}
+
+
+def _today() -> str:
+    return datetime.now(timezone.utc).date().isoformat()
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat()
 
 
 # ── read tools ────────────────────────────────────────────────────────────--
@@ -140,20 +167,158 @@ def tool_add_drawer(
 
     result = ctx.engine.add_drawer(content=content, metadata=metadata)
     result.update({"wing": wing, "room": room, "scope": metadata[SCOPE_KEY]})
+    _audit(
+        ctx,
+        "add_drawer",
+        {"drawer_id": result.get("drawer_id"), "scope": metadata[SCOPE_KEY], "wing": wing, "room": room},
+    )
     return result
 
 
 def tool_delete_drawer(ctx: ToolContext, drawer_id: str) -> dict:
-    """Delete a drawer — owner-only (you cannot delete team content you don't own)."""
+    """Delete a drawer — owner-only (you cannot delete content you don't own)."""
     if not drawer_id:
         return {"success": False, "error": "drawer_id is required"}
-    # Owner-scoped guard: tenant + owner must match. Reuse read scope then tighten
-    # to owner-only by ANDing the owner clause (team-visible-but-not-owned is read
-    # but not delete).
-    from ..tenancy.scoping import OWNER_KEY, TENANT_KEY
+    result = ctx.engine.delete_drawer(drawer_id=drawer_id, where=_owner_where(ctx))
+    if result.get("success"):
+        _audit(ctx, "delete_drawer", {"drawer_id": drawer_id})
+    return result
 
-    where = {"$and": [{TENANT_KEY: ctx.principal.tenant}, {OWNER_KEY: ctx.principal.sub}]}
-    return ctx.engine.delete_drawer(drawer_id=drawer_id, where=where)
+
+# ── diary tools (per-principal journal, stored as private scoped drawers) ────
+def tool_diary_write(ctx: ToolContext, entry: str, topic: str = "general") -> dict:
+    """Write a private diary entry — only ever visible to you, within your tenant."""
+    if not entry or not isinstance(entry, str) or not entry.strip():
+        return {"success": False, "error": "entry must be a non-empty string"}
+    metadata = build_write_metadata(
+        ctx.principal,
+        wing=_DIARY_WING,
+        room="entries",
+        scope=SCOPE_PRIVATE,
+        extra={"type": "diary", "topic": topic, "created": _now()},
+    )
+    result = ctx.engine.add_drawer(content=entry, metadata=metadata)
+    _audit(ctx, "diary_write", {"drawer_id": result.get("drawer_id"), "topic": topic})
+    result.update({"topic": topic})
+    return result
+
+
+def tool_diary_read(ctx: ToolContext, last_n: int = 10) -> dict:
+    """Read your most recent diary entries (newest first)."""
+    last_n = max(1, min(int(last_n), 100))
+    where = build_read_where(ctx.principal)
+    where["$and"].append({"type": "diary"})
+    rows = ctx.engine.get_where(where=where, limit=1000)
+    rows.sort(key=lambda r: r["metadata"].get("created", ""), reverse=True)
+    entries = [
+        {
+            "content": r["content"],
+            "topic": r["metadata"].get("topic", ""),
+            "created": r["metadata"].get("created", ""),
+        }
+        for r in rows[:last_n]
+    ]
+    return {"entries": entries, "count": len(entries)}
+
+
+# ── knowledge-graph tools (triples stored as scoped drawers) ─────────────────
+# The team edition does NOT use the core's single-tenant SQLite knowledge graph.
+# It stores triples in the same collection with full ACL metadata, so facts are
+# tenant-isolated and can themselves be private/team/division/enterprise scoped.
+def tool_kg_add(
+    ctx: ToolContext,
+    subject: str,
+    predicate: str,
+    object: str,
+    scope: str = SCOPE_PRIVATE,
+    valid_from: str = None,
+) -> dict:
+    """Add a fact (subject -> predicate -> object) at the given scope."""
+    for name, val in (("subject", subject), ("predicate", predicate), ("object", object)):
+        if not val or not isinstance(val, str) or not val.strip():
+            return {"success": False, "error": f"{name} must be a non-empty string"}
+    try:
+        metadata = build_write_metadata(
+            ctx.principal,
+            wing=_KG_WING,
+            room="facts",
+            scope=scope,
+            policy=ctx.policy,
+            extra={
+                "type": "kg_triple",
+                "subject": subject,
+                "predicate": predicate,
+                "object": object,
+                "valid_from": valid_from or "",
+                "ended": "",
+            },
+        )
+    except ScopeError as exc:
+        return {"success": False, "error": str(exc)}
+    content = f"{subject} {predicate} {object}"
+    result = ctx.engine.add_drawer(content=content, metadata=metadata)
+    _audit(ctx, "kg_add", {"triple_id": result.get("drawer_id"), "scope": metadata[SCOPE_KEY]})
+    return {
+        "success": result.get("success", False),
+        "triple_id": result.get("drawer_id"),
+        "fact": content,
+        "scope": metadata[SCOPE_KEY],
+    }
+
+
+def tool_kg_query(ctx: ToolContext, entity: str, direction: str = "both") -> dict:
+    """Query active facts about an entity, restricted to your scope."""
+    if not entity or not isinstance(entity, str):
+        return _err("entity must be a non-empty string")
+    if direction not in ("outgoing", "incoming", "both"):
+        return _err("direction must be 'outgoing', 'incoming', or 'both'")
+    where = build_read_where(ctx.principal)
+    where["$and"].append({"type": "kg_triple"})
+    where["$and"].append({"ended": ""})
+    if direction == "outgoing":
+        where["$and"].append({"subject": entity})
+    elif direction == "incoming":
+        where["$and"].append({"object": entity})
+    else:
+        where["$and"].append({"$or": [{"subject": entity}, {"object": entity}]})
+    rows = ctx.engine.get_where(where=where, limit=1000)
+    facts = [
+        {
+            "subject": r["metadata"].get("subject", ""),
+            "predicate": r["metadata"].get("predicate", ""),
+            "object": r["metadata"].get("object", ""),
+            "scope": r["metadata"].get("scope", ""),
+            "valid_from": r["metadata"].get("valid_from", ""),
+        }
+        for r in rows
+    ]
+    return {"entity": entity, "facts": facts, "count": len(facts)}
+
+
+def tool_kg_invalidate(
+    ctx: ToolContext, subject: str, predicate: str, object: str, ended: str = None
+) -> dict:
+    """Mark one of your facts as no longer true (sets an end date). Owner-only."""
+    ended = ended or _today()
+    where = _owner_where(ctx)
+    where["$and"].extend(
+        [
+            {"type": "kg_triple"},
+            {"subject": subject},
+            {"predicate": predicate},
+            {"object": object},
+            {"ended": ""},
+        ]
+    )
+    updated = 0
+    for r in ctx.engine.get_where(where=where, limit=1000):
+        if ctx.engine.update_metadata(
+            drawer_id=r["drawer_id"], where=_owner_where(ctx), patch={"ended": ended}
+        ):
+            updated += 1
+    if updated:
+        _audit(ctx, "kg_invalidate", {"subject": subject, "predicate": predicate, "ended": ended})
+    return {"success": updated > 0, "invalidated": updated, "ended": ended}
 
 
 # ── tool registry (name -> schema + handler) ────────────────────────────────
@@ -240,5 +405,80 @@ TOOLS = {
             "required": ["drawer_id"],
         },
         "handler": tool_delete_drawer,
+    },
+    "mempalace_diary_write": {
+        "description": "Write a private diary entry (visible only to you, within your tenant).",
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "entry": {"type": "string", "description": "The diary entry text"},
+                "topic": {"type": "string", "description": "Optional topic tag (default: general)"},
+            },
+            "required": ["entry"],
+        },
+        "handler": tool_diary_write,
+    },
+    "mempalace_diary_read": {
+        "description": "Read your most recent diary entries, newest first.",
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "last_n": {"type": "integer", "description": "How many (default 10, max 100)"},
+            },
+        },
+        "handler": tool_diary_read,
+    },
+    "mempalace_kg_add": {
+        "description": (
+            "Add a fact (subject -> predicate -> object). Defaults to private; set scope to "
+            "'team'/'division'/'enterprise' (or a group id) to share it."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "subject": {"type": "string", "description": "The entity the fact is about"},
+                "predicate": {"type": "string", "description": "The relationship"},
+                "object": {"type": "string", "description": "The related entity/value"},
+                "scope": {
+                    "type": "string",
+                    "description": "private (default), team, division, enterprise, or a group id",
+                },
+                "valid_from": {
+                    "type": "string",
+                    "description": "When it became true (YYYY-MM-DD, optional)",
+                },
+            },
+            "required": ["subject", "predicate", "object"],
+        },
+        "handler": tool_kg_add,
+    },
+    "mempalace_kg_query": {
+        "description": "Query active facts about an entity, restricted to your scope.",
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "entity": {"type": "string", "description": "Entity to query"},
+                "direction": {
+                    "type": "string",
+                    "description": "outgoing, incoming, or both (default both)",
+                },
+            },
+            "required": ["entity"],
+        },
+        "handler": tool_kg_query,
+    },
+    "mempalace_kg_invalidate": {
+        "description": "Mark one of your own facts as no longer true (sets an end date).",
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "subject": {"type": "string", "description": "Subject"},
+                "predicate": {"type": "string", "description": "Predicate"},
+                "object": {"type": "string", "description": "Object"},
+                "ended": {"type": "string", "description": "End date (YYYY-MM-DD, default today)"},
+            },
+            "required": ["subject", "predicate", "object"],
+        },
+        "handler": tool_kg_invalidate,
     },
 }

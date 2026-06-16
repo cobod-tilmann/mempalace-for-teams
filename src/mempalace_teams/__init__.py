@@ -7,6 +7,6 @@ which is consumed as a dependency rather than forked. See ``DESIGN.md`` for the
 architecture and the rationale behind each decision.
 """
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 
 __all__ = ["__version__"]

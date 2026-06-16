@@ -1,6 +1,6 @@
 [project]
 name = "mempalace-for-teams"
-version = "0.1.0"
+version = "0.2.0"
 description = "Multi-tenant, auth-enforcing team edition of the MemPalace semantic-memory MCP server."
 readme = "README.md"
 requires-python = ">=3.10"

@@ -79,7 +79,7 @@ class FakeEngine:
                         "content": content,
                         "wing": meta.get("wing", ""),
                         "room": meta.get("room", ""),
-                        "visibility": meta.get("visibility", ""),
+                        "scope": meta.get("scope", ""),
                         "owner": meta.get("owner", ""),
                         "distance": 0.0,
                         "similarity": 1.0,
@@ -97,7 +97,7 @@ class FakeEngine:
             "content": content,
             "wing": meta.get("wing", ""),
             "room": meta.get("room", ""),
-            "visibility": meta.get("visibility", ""),
+            "scope": meta.get("scope", ""),
             "owner": meta.get("owner", ""),
             "metadata": meta,
         }

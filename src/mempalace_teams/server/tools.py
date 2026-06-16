@@ -14,8 +14,8 @@ follow-on work — see DESIGN.md "Deferred").
 from __future__ import annotations
 
 from ..tenancy.scoping import (
-    VISIBILITY_PRIVATE,
-    VISIBILITY_VALUES,
+    SCOPE_KEY,
+    SCOPE_PRIVATE,
     ScopeError,
     build_read_where,
     build_write_metadata,
@@ -114,10 +114,10 @@ def tool_add_drawer(
     wing: str,
     room: str,
     content: str,
-    visibility: str = VISIBILITY_PRIVATE,
+    scope: str = SCOPE_PRIVATE,
     source_file: str = None,
 ) -> dict:
-    """File a drawer. owner/tenant are server-stamped; team visibility is gated."""
+    """File a drawer. owner/tenant are server-stamped; wider scopes are gated."""
     try:
         wing = _sanitize_name(wing, "wing")
         room = _sanitize_name(room, "room")
@@ -125,15 +125,13 @@ def tool_add_drawer(
         return {"success": False, "error": str(exc)}
     if not content or not isinstance(content, str) or not content.strip():
         return {"success": False, "error": "content must be a non-empty string"}
-    if visibility not in VISIBILITY_VALUES:
-        return {"success": False, "error": f"visibility must be one of {sorted(VISIBILITY_VALUES)}"}
 
     try:
         metadata = build_write_metadata(
             ctx.principal,
             wing=wing,
             room=room,
-            visibility=visibility,
+            scope=scope,
             policy=ctx.policy,
             extra={"source_file": source_file or "", "added_by": ctx.principal.sub},
         )
@@ -141,7 +139,7 @@ def tool_add_drawer(
         return {"success": False, "error": str(exc)}
 
     result = ctx.engine.add_drawer(content=content, metadata=metadata)
-    result.update({"wing": wing, "room": room, "visibility": visibility})
+    result.update({"wing": wing, "room": room, "scope": metadata[SCOPE_KEY]})
     return result
 
 
@@ -211,8 +209,9 @@ TOOLS = {
     },
     "mempalace_add_drawer": {
         "description": (
-            "File verbatim content. Defaults to private (only you). Set visibility='team' to "
-            "share with your tenant (requires team-write permission)."
+            "File verbatim content. Defaults to private (only you). Set scope to share wider: "
+            "'team', 'division', 'enterprise', or an explicit group id. owner/tenant are "
+            "server-set; wider scopes may require publisher permission."
         ),
         "input_schema": {
             "type": "object",
@@ -220,10 +219,12 @@ TOOLS = {
                 "wing": {"type": "string", "description": "Wing (project/area)"},
                 "room": {"type": "string", "description": "Room (aspect)"},
                 "content": {"type": "string", "description": "Verbatim content, never summarized"},
-                "visibility": {
+                "scope": {
                     "type": "string",
-                    "description": "'private' (default) or 'team'",
-                    "enum": ["private", "team"],
+                    "description": (
+                        "Where to publish: 'private' (default), 'team', 'division', "
+                        "'enterprise', or an explicit group id like 'team:payments'."
+                    ),
                 },
                 "source_file": {"type": "string", "description": "Provenance (optional)"},
             },

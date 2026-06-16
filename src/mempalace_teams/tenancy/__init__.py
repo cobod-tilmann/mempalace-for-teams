@@ -1,34 +1,41 @@
-"""Tenancy layer: server-enforced isolation and the visibility model.
+"""Tenancy layer: server-enforced isolation and the enterprise scope ladder.
 
-This package owns the single most important guarantee of the team edition: a
-caller can only ever read their own private drawers plus their team's shared
-drawers, and cannot escape that envelope by forging filter arguments. All of it
-is pure data transformation (build a where-clause, stamp write metadata) so it is
-exhaustively unit-testable without a live vector store.
+This package owns the team edition's core guarantee: a caller can only read their
+own private drawers plus anything published to a group (team / division /
+enterprise) they belong to, and cannot escape that envelope by forging filter
+arguments. It is all pure data transformation (build a where-clause, stamp write
+metadata, resolve a scope) so it is exhaustively unit-testable without a vector
+store.
 """
 
-from .policy import TeamPolicy
+from .policy import ScopePolicy
 from .scoping import (
-    METADATA_KEYS,
+    GROUP_PREFIX,
+    OWNER_KEY,
     RESERVED_METADATA_KEYS,
-    VISIBILITY_PRIVATE,
-    VISIBILITY_TEAM,
-    VISIBILITY_VALUES,
+    SCOPE_KEY,
+    SCOPE_PRIVATE,
+    TENANT_KEY,
     ScopeError,
     build_read_where,
     build_write_metadata,
+    resolve_scope,
+    scope_level,
     strip_reserved,
 )
 
 __all__ = [
-    "TeamPolicy",
+    "ScopePolicy",
     "ScopeError",
     "build_read_where",
     "build_write_metadata",
+    "resolve_scope",
+    "scope_level",
     "strip_reserved",
-    "METADATA_KEYS",
+    "GROUP_PREFIX",
+    "OWNER_KEY",
+    "TENANT_KEY",
+    "SCOPE_KEY",
+    "SCOPE_PRIVATE",
     "RESERVED_METADATA_KEYS",
-    "VISIBILITY_PRIVATE",
-    "VISIBILITY_TEAM",
-    "VISIBILITY_VALUES",
 ]

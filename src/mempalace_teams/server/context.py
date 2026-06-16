@@ -6,7 +6,7 @@ from dataclasses import dataclass
 
 from ..auth.principal import Principal
 from ..engine import PalaceEngine
-from ..tenancy.policy import TeamPolicy
+from ..tenancy.policy import ScopePolicy
 
 
 @dataclass
@@ -20,4 +20,4 @@ class ToolContext:
 
     principal: Principal
     engine: PalaceEngine
-    policy: TeamPolicy
+    policy: ScopePolicy

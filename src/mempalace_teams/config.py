@@ -50,7 +50,10 @@ class TeamsConfig:
 
     # tenancy
     default_tenant: str | None = None
-    team_writer_groups: tuple[str, ...] = ()
+    # Per-level publisher gate: {level -> [writer groups]}, e.g.
+    # {"division": ["div-publishers"], "enterprise": ["knowledge-stewards"]}.
+    # A missing/empty level means "any member may publish at that level".
+    scope_writer_groups: dict = field(default_factory=dict)
 
     # ── loaders ──────────────────────────────────────────────────────────────
     @classmethod
@@ -79,7 +82,7 @@ class TeamsConfig:
             ),
             oidc_tenant_claim=_env("OIDC_TENANT_CLAIM", data.get("oidc_tenant_claim")),
             default_tenant=_env("DEFAULT_TENANT", data.get("default_tenant")),
-            team_writer_groups=tuple(data.get("team_writer_groups", ()) or ()),
+            scope_writer_groups=dict(data.get("scope_writer_groups", {}) or {}),
         )
 
         # Static-token table: a secret, loaded from its own file path so it can
@@ -91,11 +94,6 @@ class TeamsConfig:
         elif data.get("static_tokens"):
             cfg.static_tokens = data["static_tokens"]
 
-        writer_env = _env("TEAM_WRITER_GROUPS")
-        if writer_env:
-            cfg.team_writer_groups = tuple(
-                g.strip() for g in writer_env.split(",") if g.strip()
-            )
         return cfg
 
     def validate(self) -> None:

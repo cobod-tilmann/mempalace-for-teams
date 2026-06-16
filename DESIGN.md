@@ -62,6 +62,11 @@ flips `auth_mode` to `oidc`. No other code changes.
 
 ## Decision 2 — Data model: one palace, per-drawer ACL
 
+> **Note:** the flat `visibility: private | team` described here is **generalised by
+> Decision 5** (the scope ladder). This section is kept for the reasoning; in the
+> code `visibility` is now a resolved `scope` (private → team → division →
+> enterprise). The "one palace, per-drawer ACL" decision itself stands.
+
 **Decision.** Keep **one** MemPalace collection. Enforce isolation with three
 **server-controlled** metadata fields on every drawer, plus a scope clause the
 server always ANDs into reads:

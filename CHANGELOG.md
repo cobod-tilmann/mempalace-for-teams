@@ -4,6 +4,35 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/), and the project aims to follow
 semantic versioning.
 
+## [0.2.0] — 2026-06-16
+
+Generalised the flat private/team visibility into the **enterprise scope ladder**
+(`private → team → division → enterprise`). See `DESIGN.md` "Decision 5".
+
+### Changed
+- **`tenant` now means the enterprise** (the hard isolation wall), not a team.
+- **`visibility` enum replaced by a resolved `scope`** on every drawer. Beyond
+  `private`, a scope is an OIDC group id (`team:`/`div:`/`org:`). The read clause
+  is now `tenant == me AND ((scope == private AND owner == me) OR scope ∈ my_groups)`.
+- **`add_drawer` takes `scope`** (was `visibility`). Callers pass a symbolic level
+  (`"team"`/`"division"`/`"enterprise"`) which the server resolves to *their* group
+  of that type; an explicit group id is also accepted (membership required).
+- **`TeamPolicy` → `ScopePolicy`** with a per-level publisher gate
+  (`{level -> [writer groups]}`); the bar tightens as scope widens.
+- Config: `team_writer_groups` (flat list) → `scope_writer_groups` (per-level map).
+
+### Added
+- `resolve_scope` (symbolic/explicit → concrete, with membership + ambiguity
+  checks) and `scope_level` helpers in `tenancy/scoping.py`.
+- Acceptance tests for division rollup (a drawer scoped to a division is visible
+  to every team under it) and the cross-enterprise wall. Suite now 30 tests.
+
+### Migration
+- Replace `visibility="team"` with `scope="team"` (or `"division"`/`"enterprise"`).
+- Drawers written by 0.1.0 carry `visibility`, not `scope`; a one-off backfill
+  (map `visibility=private→private`, `visibility=team→<team group>`) is needed
+  before mixing 0.1.0 and 0.2.0 data. (No production data exists yet — skeleton.)
+
 ## [0.1.0] — 2026-06-16
 
 Initial skeleton: design pinned, multi-user layer implemented and tested.

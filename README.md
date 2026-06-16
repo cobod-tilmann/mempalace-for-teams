@@ -10,8 +10,8 @@ deployment needs, without bloating the personal tool:
 - **Identity** — every request carries a bearer token; the server knows who is calling.
 - **Server-enforced isolation** — one user cannot read another's private memory,
   even by forging a filter argument. The server, not the client, decides scope.
-- **A shared-vs-private visibility model** — keep your own private notes, *and*
-  publish shared knowledge your whole team can search.
+- **A scope ladder** — keep your own private notes, *and* publish shared
+  knowledge to your team, your division, or the whole enterprise.
 
 It is a **separate product in a separate repo**. The core MemPalace engine is a
 *dependency*, not a fork, so the personal tool stays lean and the team edition can
@@ -28,25 +28,42 @@ reasoning behind each decision.
 Everything lives in one MemPalace collection. Each drawer carries three
 **server-controlled** metadata fields that the client can never set:
 
-| field        | meaning                                             |
-|--------------|-----------------------------------------------------|
-| `owner`      | the caller's subject id — who wrote the drawer      |
-| `tenant`     | the caller's team/org — the hard isolation boundary |
-| `visibility` | `private` (owner-only) or `team` (whole tenant)     |
+| field    | meaning                                                              |
+|----------|---------------------------------------------------------------------|
+| `owner`  | the caller's subject id — who wrote the drawer                       |
+| `tenant` | the caller's **enterprise** — the hard isolation boundary           |
+| `scope`  | where it's published: `private`, or a group id (`team:`/`div:`/`org:`) |
 
 On every **read**, the server ANDs a scope clause into the query:
 
 ```
-tenant == you  AND  ( (visibility == private AND owner == you)  OR  visibility == team )
+tenant == you  AND  ( (scope == private AND owner == you)  OR  scope ∈ your-groups )
 ```
 
 Client-supplied `wing`/`room` filters are appended to the same `AND`, so they can
 only *narrow* results — never widen them. Forging `wing="someone-elses-wing"` is
-still ANDed with the ownership clause and returns nothing.
+still ANDed with the scope clause and returns nothing.
 
 On every **write**, the server strips any client-supplied `owner`/`tenant`/
-`visibility` and re-derives them from the verified token. Publishing at `team`
-visibility is gated by a write policy.
+`scope` and re-derives them from the verified token. The target scope must be one
+you belong to; publishing at wider scopes can be gated by a per-level write policy.
+
+### The scope ladder
+
+`scope` is a ladder, not a flag:
+
+```
+private  ->  team  ->  division  ->  enterprise
+```
+
+Beyond `private` (owner-only), every level is just an **OIDC group** — and you
+name the level *symbolically* (`"team"`, `"division"`, `"enterprise"`); the server
+resolves it to *your* group of that type via a `team:` / `div:` / `org:` naming
+convention. Because a token carries your whole membership
+(`[team:payments, div:retail, org:acme]`), publishing to `division` automatically
+fans down to every team in that division — no server-side org chart. One
+enterprise = one deployment = one hard wall (`tenant`); the ladder is the soft
+visibility *inside* it. See [`DESIGN.md`](DESIGN.md) "Decision 5" for the full model.
 
 ## Authentication
 

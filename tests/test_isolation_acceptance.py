@@ -1,13 +1,26 @@
-"""Acceptance test: server-enforced isolation.
+"""Acceptance test: server-enforced isolation across the enterprise scope ladder.
 
 The bar this suite holds the server to:
 
-    Two principals. User A cannot read User B's private data even by forging the
-    filter. Team-visible data is shared within a tenant but never across tenants.
-    A principal can only delete what they own.
+    A caller sees only their own private drawers plus anything published to a
+    group (team / division / enterprise) they belong to. Publishing to a
+    division fans down to every team under it (rollup). Nothing ever crosses the
+    enterprise (tenant) boundary. A caller can only delete what they own — and
+    can only publish to a scope they belong to.
 
 These run the *real* tool handlers and the *real* scoping logic against an
 in-memory store, so a regression in the where-clause construction fails here.
+
+Org used in the tests (one enterprise = acme; a second = globex for the wall):
+
+    acme
+    ├── div:retail
+    │   ├── team:payments   (alice, bob)
+    │   └── team:lending    (erin)
+    └── div:custody
+        └── team:custody    (carol)
+    globex
+    └── ... (dave)
 """
 
 from __future__ import annotations
@@ -20,95 +33,124 @@ from mempalace_teams.server.tools import (
     tool_get_drawer,
     tool_search,
 )
-from mempalace_teams.tenancy.policy import TeamPolicy
+from mempalace_teams.tenancy.policy import ScopePolicy
 
 from ._fake_engine import FakeEngine
 
-ALICE = Principal(sub="alice", tenant="acme", groups=("eng",))
-BOB = Principal(sub="bob", tenant="acme", groups=("eng",))
-CAROL = Principal(sub="carol", tenant="globex", groups=("eng",))  # different tenant
+PRINCIPALS = {
+    "alice": Principal("alice", "acme", ("team:payments", "div:retail", "org:acme")),
+    "bob": Principal("bob", "acme", ("team:payments", "div:retail", "org:acme")),
+    "erin": Principal("erin", "acme", ("team:lending", "div:retail", "org:acme")),
+    "carol": Principal("carol", "acme", ("team:custody", "div:custody", "org:acme")),
+    "dave": Principal("dave", "globex", ("team:x", "div:y", "org:globex")),
+}
 
 
-def _world():
-    """A shared palace with three principals' contexts over it."""
+def _world(policy=None):
+    """A shared palace plus a ToolContext per principal over it."""
     engine = FakeEngine()
-    policy = TeamPolicy()  # permissive: any tenant member may publish team content
-    return (
-        engine,
-        ToolContext(ALICE, engine, policy),
-        ToolContext(BOB, engine, policy),
-        ToolContext(CAROL, engine, policy),
-    )
+    policy = policy or ScopePolicy()  # permissive: any member may publish at any level
+    ctxs = {name: ToolContext(p, engine, policy) for name, p in PRINCIPALS.items()}
+    return engine, ctxs
 
 
-def test_private_drawer_is_invisible_to_other_users():
-    _engine, alice, bob, _carol = _world()
-    tool_add_drawer(alice, wing="alice-notes", room="secrets", content="alice private secret")
+def _count(ctx):
+    return tool_search(ctx, query="x")["count"]
 
-    # Bob, same tenant, plain search: must not see Alice's private drawer.
-    assert tool_search(bob, query="secret")["count"] == 0
-    # Alice sees her own.
-    assert tool_search(alice, query="secret")["count"] == 1
+
+# ── private ─────────────────────────────────────────────────────────────────
+def test_private_is_owner_only():
+    _e, c = _world()
+    tool_add_drawer(c["alice"], wing="notes", room="secrets", content="alice secret")
+    assert _count(c["alice"]) == 1
+    assert _count(c["bob"]) == 0  # same team, still cannot see a private drawer
 
 
 def test_forging_the_wing_filter_does_not_break_isolation():
-    _engine, alice, bob, _carol = _world()
-    tool_add_drawer(alice, wing="alice-notes", room="secrets", content="alice private secret")
-
-    # Bob forges Alice's exact wing — the ownership clause is still ANDed in.
-    forged = tool_search(bob, query="secret", wing="alice-notes")
-    assert forged["count"] == 0
+    _e, c = _world()
+    tool_add_drawer(c["alice"], wing="notes", room="secrets", content="alice secret")
+    assert tool_search(c["bob"], query="x", wing="notes")["count"] == 0
 
 
-def test_get_by_exact_id_still_enforces_ownership():
-    _engine, alice, bob, _carol = _world()
-    added = tool_add_drawer(alice, wing="alice-notes", room="secrets", content="alice private secret")
-    drawer_id = added["drawer_id"]
-
-    # Bob knows the exact id but cannot fetch it.
-    assert "error" in tool_get_drawer(bob, drawer_id=drawer_id)
-    # Alice can.
-    assert tool_get_drawer(alice, drawer_id=drawer_id)["content"] == "alice private secret"
+def test_get_by_exact_id_still_enforces_scope():
+    _e, c = _world()
+    did = tool_add_drawer(c["alice"], wing="notes", room="s", content="alice secret")["drawer_id"]
+    assert "error" in tool_get_drawer(c["bob"], drawer_id=did)
+    assert tool_get_drawer(c["alice"], drawer_id=did)["content"] == "alice secret"
 
 
-def test_team_visibility_is_shared_within_tenant():
-    _engine, alice, bob, carol = _world()
-    tool_add_drawer(
-        alice, wing="team-kb", room="runbooks", content="shared runbook", visibility="team"
+# ── team scope ──────────────────────────────────────────────────────────────
+def test_team_scope_visible_to_team_only():
+    _e, c = _world()
+    tool_add_drawer(c["alice"], wing="kb", room="r", content="team note", scope="team")
+    assert _count(c["bob"]) == 1  # same team
+    assert _count(c["erin"]) == 0  # different team, same division
+    assert _count(c["carol"]) == 0  # different division
+    assert _count(c["dave"]) == 0  # different enterprise
+
+
+# ── division scope: the teams-of-teams rollup ───────────────────────────────
+def test_division_scope_fans_down_to_all_teams_in_division():
+    _e, c = _world()
+    tool_add_drawer(c["alice"], wing="kb", room="r", content="division note", scope="division")
+    assert _count(c["bob"]) == 1  # same team, in division
+    assert _count(c["erin"]) == 1  # DIFFERENT team, SAME division -> rollup
+    assert _count(c["carol"]) == 0  # different division
+    assert _count(c["dave"]) == 0  # different enterprise
+
+
+# ── enterprise scope ────────────────────────────────────────────────────────
+def test_enterprise_scope_visible_to_whole_enterprise():
+    _e, c = _world()
+    tool_add_drawer(c["alice"], wing="kb", room="r", content="org note", scope="enterprise")
+    assert _count(c["bob"]) == 1
+    assert _count(c["erin"]) == 1
+    assert _count(c["carol"]) == 1  # different division, still in enterprise
+    assert _count(c["dave"]) == 0  # different enterprise -> walled off
+
+
+# ── the enterprise wall ─────────────────────────────────────────────────────
+def test_cross_enterprise_wall_both_directions():
+    _e, c = _world()
+    tool_add_drawer(c["alice"], wing="kb", room="r", content="acme org note", scope="enterprise")
+    tool_add_drawer(c["dave"], wing="kb", room="r", content="globex org note", scope="enterprise")
+    assert _count(c["alice"]) == 1
+    assert _count(c["dave"]) == 1
+    assert all("globex" not in r["content"] for r in tool_search(c["alice"], query="x")["results"])
+    assert all("acme" not in r["content"] for r in tool_search(c["dave"], query="x")["results"])
+
+
+# ── publishing constraints ───────────────────────────────────────────────────
+def test_cannot_publish_to_a_scope_you_are_not_in():
+    _e, c = _world()
+    res = tool_add_drawer(c["alice"], wing="kb", room="r", content="x", scope="team:custody")
+    assert res["success"] is False
+    assert "not a member" in res["error"]
+
+
+def test_division_publish_gated_by_policy():
+    _e, c = _world(ScopePolicy({"division": ["div-publishers"]}))
+    # alice is in div:retail but is not a div-publisher
+    blocked = tool_add_drawer(c["alice"], wing="kb", room="r", content="x", scope="division")
+    assert blocked["success"] is False
+    # a publisher in the same division can
+    pub = ToolContext(
+        Principal("p", "acme", ("team:payments", "div:retail", "div-publishers", "org:acme")),
+        c["alice"].engine,
+        c["alice"].policy,
     )
-
-    # Bob (same tenant) sees the team drawer.
-    assert tool_search(bob, query="runbook")["count"] == 1
-    # Carol (different tenant) does NOT.
-    assert tool_search(carol, query="runbook")["count"] == 0
+    assert tool_add_drawer(pub, wing="kb", room="r", content="x", scope="division")["success"] is True
 
 
 def test_delete_is_owner_only():
-    _engine, alice, bob, _carol = _world()
-    added = tool_add_drawer(
-        alice, wing="team-kb", room="runbooks", content="shared runbook", visibility="team"
-    )
-    drawer_id = added["drawer_id"]
-
-    # Bob can read it (team) but cannot delete it (not owner).
-    assert tool_search(bob, query="runbook")["count"] == 1
-    assert tool_delete_drawer(bob, drawer_id=drawer_id)["success"] is False
-
-    # Alice (owner) can delete it.
-    assert tool_delete_drawer(alice, drawer_id=drawer_id)["success"] is True
-    assert tool_search(bob, query="runbook")["count"] == 0
-
-
-def test_team_write_requires_permission_when_restricted():
-    engine = FakeEngine()
-    restricted = TeamPolicy(writer_groups=("publishers",))  # alice is only in "eng"
-    alice = ToolContext(ALICE, engine, restricted)
-
-    res = tool_add_drawer(
-        alice, wing="team-kb", room="runbooks", content="x", visibility="team"
-    )
-    assert res["success"] is False
-    assert "permitted" in res["error"]
+    _e, c = _world()
+    did = tool_add_drawer(
+        c["alice"], wing="kb", room="r", content="division note", scope="division"
+    )["drawer_id"]
+    assert _count(c["erin"]) == 1  # erin can read it (division rollup)
+    assert tool_delete_drawer(c["erin"], drawer_id=did)["success"] is False  # but not delete
+    assert tool_delete_drawer(c["alice"], drawer_id=did)["success"] is True  # owner can
+    assert _count(c["erin"]) == 0
 
 
 # Allow running without pytest: `python -m tests.test_isolation_acceptance`

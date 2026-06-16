@@ -120,7 +120,7 @@ class PalaceEngine:
                     "content": docs[i] if i < len(docs) else "",
                     "wing": meta.get("wing", ""),
                     "room": meta.get("room", ""),
-                    "visibility": meta.get("visibility", ""),
+                    "scope": meta.get("scope", ""),
                     "owner": meta.get("owner", ""),
                     "distance": dist,
                     "similarity": round(1 - dist, 4) if isinstance(dist, (int, float)) else None,
@@ -143,7 +143,7 @@ class PalaceEngine:
             "content": doc,
             "wing": meta.get("wing", ""),
             "room": meta.get("room", ""),
-            "visibility": meta.get("visibility", ""),
+            "scope": meta.get("scope", ""),
             "owner": meta.get("owner", ""),
             "metadata": meta,
         }

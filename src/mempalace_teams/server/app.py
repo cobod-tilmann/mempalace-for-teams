@@ -21,7 +21,7 @@ from starlette.routing import Route
 from ..auth.middleware import BearerAuthMiddleware
 from ..auth.verifier import build_verifier
 from ..engine import PalaceEngine
-from ..tenancy.policy import TeamPolicy
+from ..tenancy.policy import ScopePolicy
 from .context import ToolContext
 from .dispatch import handle_request
 
@@ -38,7 +38,7 @@ def create_app(config) -> Starlette:
 
     verifier = build_verifier(config)
     engine = PalaceEngine(config.palace_path, config.collection_name)
-    policy = TeamPolicy(config.team_writer_groups)
+    policy = ScopePolicy(config.scope_writer_groups)
     mcp_path = _normalize_path(config.mcp_path)
 
     async def health(_request: Request) -> JSONResponse:

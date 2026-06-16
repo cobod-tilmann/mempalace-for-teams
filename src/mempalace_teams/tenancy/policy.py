@@ -1,38 +1,58 @@
-"""Team-write policy: who may publish shared (``team``-visibility) knowledge.
+"""Scope-write policy: who may publish at each level of the ladder.
 
-Reading team-visible drawers is open to everyone in the tenant — that is the
-point of shared knowledge. *Writing* team-visible drawers is gated, because a
-shared room is a higher-trust surface (everyone reads it, so a bad entry is a
-team-wide problem).
+Reading at any scope you belong to is open — that is the point of shared
+knowledge. *Publishing* is gated, and the bar rises as the audience widens: a
+bad drawer at ``enterprise`` scope is everyone's problem, so it needs a higher
+trust level than one shared with your own team.
 
-The default policy: a principal may publish team content for their own tenant if
-they belong to at least one of the configured writer groups. If no writer groups
-are configured, any authenticated member of the tenant may publish team content
-(sensible for a small, trusted pilot).
+Levels and their default gates:
+
+* ``private`` — always allowed (it is just you).
+* ``team`` — allowed for any member (membership is already enforced when the
+  scope is resolved; no extra publisher gate by default).
+* ``division`` / ``enterprise`` / ``custom`` — gated by configured writer groups.
+  If no writer groups are configured for a level, it falls back to "any member
+  may publish" (a sensible default for a small, trusted pilot).
+
+Configure via a ``level -> [writer groups]`` mapping, e.g.::
+
+    ScopePolicy({"division": ["div-publishers"], "enterprise": ["knowledge-stewards"]})
 """
 
 from __future__ import annotations
 
-from typing import Iterable
+from typing import Iterable, Mapping
+
+from .scoping import scope_level
+
+# Levels that are open to any member by default (no publisher gate).
+_OPEN_LEVELS = frozenset({"private", "team"})
 
 
-class TeamPolicy:
-    """Decides whether a principal may write ``team``-visibility drawers.
+class ScopePolicy:
+    """Decides whether a principal may publish a drawer at a given scope.
 
     Args:
-        writer_groups: Group names permitted to publish team content. Empty/None
-            means "any tenant member may publish" (pilot default).
+        writer_groups_by_level: Mapping of level name (``"division"``,
+            ``"enterprise"``, …) to the group names permitted to publish at that
+            level. A missing/empty entry means "any member may publish".
     """
 
-    def __init__(self, writer_groups: Iterable[str] | None = None):
-        self._writer_groups = frozenset(writer_groups or ())
+    def __init__(self, writer_groups_by_level: Mapping[str, Iterable[str]] | None = None):
+        self._writers: dict[str, frozenset[str]] = {
+            level: frozenset(groups or ())
+            for level, groups in (writer_groups_by_level or {}).items()
+        }
 
-    @property
-    def writer_groups(self) -> frozenset[str]:
-        return self._writer_groups
+    def writers_for(self, level: str) -> frozenset[str]:
+        return self._writers.get(level, frozenset())
 
-    def can_write_team(self, principal) -> bool:
-        """Return True if ``principal`` may publish team-visible content."""
-        if not self._writer_groups:
+    def can_write(self, principal, scope: str) -> bool:
+        """Return True if ``principal`` may publish a drawer at ``scope``."""
+        level = scope_level(scope)
+        if level in _OPEN_LEVELS:
             return True
-        return any(principal.in_group(g) for g in self._writer_groups)
+        allowed = self._writers.get(level)
+        if not allowed:  # no gate configured for this level -> open to members
+            return True
+        return any(principal.in_group(g) for g in allowed)

@@ -20,8 +20,8 @@ static_tokens_file: ./static_tokens.json
 
 # ...or inline for quick local dev only (NOT for anything shared):
 # static_tokens:
-#   tok-alice: { sub: alice, tenant: acme, groups: [eng, publishers] }
-#   tok-bob:   { sub: bob,   tenant: acme, groups: [eng] }
+#   tok-alice: { sub: alice, tenant: acme, groups: [team:payments, div:retail, org:acme] }
+#   tok-bob:   { sub: bob,   tenant: acme, groups: [team:payments, div:retail, org:acme] }
 
 # OIDC mode (when auth_mode: oidc) — provider-agnostic:
 # oidc_issuer: https://issuer.example.com/
@@ -32,7 +32,13 @@ static_tokens_file: ./static_tokens.json
 # oidc_tenant_claim: org_id        # omit to fall back to default_tenant
 
 # ── Tenancy ──────────────────────────────────────────────────────────────────
+# tenant = the ENTERPRISE (the hard isolation wall). default_tenant is the
+# fallback when a token carries no tenant claim.
 # default_tenant: acme
-# Groups allowed to publish team-visible content. Empty/omitted = any tenant
-# member may publish (fine for a small trusted pilot; tighten for production).
-team_writer_groups: []
+#
+# Per-level publisher gate: which groups may publish AT each scope level. A
+# missing/empty level = any member may publish there (fine for a trusted pilot;
+# tighten for production). Reading a scope is always open to its members.
+scope_writer_groups: {}
+#   division: [div-publishers]
+#   enterprise: [knowledge-stewards]

@@ -1,28 +1,42 @@
-"""Server-enforced isolation: read scoping and write stamping.
+"""Server-enforced isolation and the enterprise scope ladder.
 
 The team edition stores everything in one MemPalace collection. Isolation is not
-a separate database per user — it is three server-controlled metadata fields on
-every drawer, plus a where-clause the server *always* ANDs into every read:
+a separate database per user — it is server-controlled metadata on every drawer,
+plus a where-clause the server *always* ANDs into every read.
 
-    owner       the principal's ``sub`` — who wrote the drawer
-    tenant      the principal's team/org — the hard isolation boundary
-    visibility  "private" (owner-only) or "team" (visible to the whole tenant)
+Each drawer carries three server-controlled fields:
+
+    owner    the principal's ``sub`` — who wrote the drawer
+    tenant   the principal's enterprise/org — the HARD isolation boundary
+    scope    where the drawer is published (the soft, in-enterprise visibility)
+
+``scope`` is a ladder, not a flag:
+
+    private  ->  team:<id>  ->  div:<id>  ->  org:<id>
+
+* ``private`` (the sentinel :data:`SCOPE_PRIVATE`) is owner-only.
+* everything else is a **group id straight from the OIDC ``groups`` claim**, using
+  a naming convention (``team:`` / ``div:`` / ``org:``) so the server can map a
+  symbolic level ("team" / "division" / "enterprise") to *this caller's* concrete
+  group. The server stores no separate org tree.
 
 The two guarantees this module provides:
 
-1. **Reads cannot widen.** :func:`build_read_where` produces a clause that is
-   ``tenant == me  AND  (mine-and-private  OR  team-visible)``. Client-supplied
-   ``wing``/``room`` filters are appended to the same ``$and``, so they can only
-   *narrow* the result set. A forged ``wing="bob-private"`` is still ANDed with
-   the ownership clause and returns nothing of Bob's.
+1. **Reads cannot widen.** :func:`build_read_where` produces
+   ``tenant == me  AND  ( (scope == private AND owner == me)  OR  scope ∈ my_groups )``.
+   Client-supplied ``wing``/``room`` filters are appended to the same ``$and``, so
+   they can only *narrow*. A forged ``wing`` is still ANDed with the scope clause.
+   Rollup is automatic: because a token lists the caller's *whole* membership
+   (``[team:payments, div:retail, org:acme]``), a drawer scoped to ``div:retail``
+   matches every member of that division — no tree walk.
 
 2. **Writes cannot self-assign.** :func:`build_write_metadata` strips any
-   client-supplied ``owner``/``tenant``/``visibility`` and re-derives them from
-   the verified principal. Publishing at ``team`` visibility is gated by
-   :class:`~mempalace_teams.tenancy.policy.TeamPolicy`.
+   client-supplied ``owner``/``tenant``/``scope`` and re-derives them. The target
+   scope must be one the caller belongs to (:func:`resolve_scope`), and publishing
+   at wider scopes is gated by :class:`~mempalace_teams.tenancy.policy.ScopePolicy`.
 
-These are pure functions over dicts. The actual filtering is performed by the
-vector store (ChromaDB ``where``); this module only constructs the clause.
+These are pure functions over dicts; the vector store performs the actual
+filtering. This is the security-critical core of the team edition.
 """
 
 from __future__ import annotations
@@ -32,63 +46,126 @@ from typing import Mapping
 # ── Metadata field names (server-controlled) ────────────────────────────────
 OWNER_KEY = "owner"
 TENANT_KEY = "tenant"
-VISIBILITY_KEY = "visibility"
+SCOPE_KEY = "scope"
 
-#: Fields the server owns absolutely. Any client-supplied value for these is
-#: discarded — never trusted — before a write.
-RESERVED_METADATA_KEYS = frozenset({OWNER_KEY, TENANT_KEY, VISIBILITY_KEY})
+#: Fields the server owns absolutely. Any client-supplied value is discarded.
+RESERVED_METADATA_KEYS = frozenset({OWNER_KEY, TENANT_KEY, SCOPE_KEY})
 
-#: The full set of ACL/identity fields the team layer manages.
-METADATA_KEYS = RESERVED_METADATA_KEYS
+# ── The scope ladder ────────────────────────────────────────────────────────
+#: Owner-only sentinel (not a group).
+SCOPE_PRIVATE = "private"
 
-# ── Visibility values ───────────────────────────────────────────────────────
-VISIBILITY_PRIVATE = "private"
-VISIBILITY_TEAM = "team"
-VISIBILITY_VALUES = frozenset({VISIBILITY_PRIVATE, VISIBILITY_TEAM})
+#: Group-id naming convention: ``<prefix><id>``. The level is read off the prefix.
+GROUP_PREFIX = {"team": "team:", "division": "div:", "enterprise": "org:"}
+_PREFIX_LEVEL = {prefix: level for level, prefix in GROUP_PREFIX.items()}
+
+#: Accepted symbolic scope inputs -> canonical level (or "private").
+_SYMBOL_ALIAS = {
+    "private": "private",
+    "mine": "private",
+    "me": "private",
+    "team": "team",
+    "division": "division",
+    "div": "division",
+    "enterprise": "enterprise",
+    "org": "enterprise",
+    "organisation": "enterprise",
+    "organization": "enterprise",
+}
 
 
 class ScopeError(Exception):
-    """Raised when a request would violate the tenancy model.
+    """Raised when a request would violate the tenancy/scope model.
 
-    e.g. publishing ``team`` visibility without the required group, or an
-    unknown visibility value. Surfaces to the client as a tool-level error, not
-    a 401 (the caller is authenticated, just not permitted *this* action).
+    e.g. publishing to a group you do not belong to, an ambiguous symbolic level,
+    or a scope the write policy forbids. Surfaces to the client as a tool-level
+    error (the caller is authenticated, just not permitted *this* action).
     """
+
+
+def scope_level(scope: str) -> str:
+    """Return the level name of a concrete scope value.
+
+    ``"private"`` -> ``"private"``; ``"div:retail"`` -> ``"division"``; an
+    unrecognised prefix -> ``"custom"``.
+    """
+    if scope == SCOPE_PRIVATE:
+        return "private"
+    for prefix, level in _PREFIX_LEVEL.items():
+        if scope.startswith(prefix):
+            return level
+    return "custom"
 
 
 def strip_reserved(meta: Mapping | None) -> dict:
-    """Return a copy of ``meta`` with all server-controlled keys removed.
-
-    Defends against a client trying to smuggle ``owner``/``tenant``/
-    ``visibility`` in via a free-form metadata argument.
-    """
+    """Return a copy of ``meta`` with all server-controlled keys removed."""
     if not meta:
         return {}
     return {k: v for k, v in meta.items() if k not in RESERVED_METADATA_KEYS}
 
 
+def resolve_scope(principal, requested: str | None) -> str:
+    """Resolve a requested scope (symbolic or explicit) to a concrete value.
+
+    * ``None`` / empty / ``"private"`` / ``"mine"`` -> :data:`SCOPE_PRIVATE`.
+    * a symbolic level (``"team"``/``"division"``/``"enterprise"``) -> the
+      caller's single group of that type. Raises if they have none (nothing to
+      publish to) or more than one (ambiguous — pass an explicit id).
+    * an explicit group id -> returned only if the caller is a member.
+
+    The membership requirement is the baseline: you can only publish to a scope
+    you belong to. (The per-level *publisher* gate is :class:`ScopePolicy`.)
+    """
+    if requested is None:
+        return SCOPE_PRIVATE
+    s = str(requested).strip()
+    if not s:
+        return SCOPE_PRIVATE
+
+    level = _SYMBOL_ALIAS.get(s.lower())
+    if level == "private":
+        return SCOPE_PRIVATE
+    if level is not None:
+        prefix = GROUP_PREFIX[level]
+        matches = [g for g in principal.groups if g.startswith(prefix)]
+        if not matches:
+            raise ScopeError(f"you have no {level} group to publish to")
+        if len(matches) > 1:
+            raise ScopeError(
+                f"ambiguous {level} scope ({sorted(matches)}); pass an explicit group id"
+            )
+        return matches[0]
+
+    # Explicit group id — must be one the caller belongs to.
+    if s in principal.groups:
+        return s
+    raise ScopeError(f"cannot publish to scope {requested!r}: not a member, or unknown level")
+
+
 def build_read_where(principal, wing: str | None = None, room: str | None = None) -> dict:
     """Build the ChromaDB ``where`` clause for a read by ``principal``.
 
-    The returned clause restricts results to the caller's tenant and to drawers
-    they may see (their own private drawers, or anything team-visible within the
-    tenant). ``wing``/``room`` are optional *narrowing* filters supplied by the
-    client; they are ANDed in and therefore cannot broaden access.
+    Restricts to the caller's tenant and to drawers they may see: their own
+    private drawers, or anything scoped to a group they belong to. ``wing``/
+    ``room`` are optional narrowing filters and cannot broaden access.
     """
-    acl_clauses = [
-        {TENANT_KEY: principal.tenant},
-        {
-            "$or": [
-                {"$and": [{VISIBILITY_KEY: VISIBILITY_PRIVATE}, {OWNER_KEY: principal.sub}]},
-                {VISIBILITY_KEY: VISIBILITY_TEAM},
-            ]
-        },
+    visibility_branches = [
+        {"$and": [{SCOPE_KEY: SCOPE_PRIVATE}, {OWNER_KEY: principal.sub}]},
     ]
+    if principal.groups:
+        visibility_branches.append({SCOPE_KEY: {"$in": list(principal.groups)}})
+    visibility = (
+        visibility_branches[0]
+        if len(visibility_branches) == 1
+        else {"$or": visibility_branches}
+    )
+
+    clauses = [{TENANT_KEY: principal.tenant}, visibility]
     if wing is not None:
-        acl_clauses.append({"wing": wing})
+        clauses.append({"wing": wing})
     if room is not None:
-        acl_clauses.append({"room": room})
-    return {"$and": acl_clauses}
+        clauses.append({"room": room})
+    return {"$and": clauses}
 
 
 def build_write_metadata(
@@ -96,26 +173,20 @@ def build_write_metadata(
     *,
     wing: str,
     room: str,
-    visibility: str = VISIBILITY_PRIVATE,
+    scope: str = SCOPE_PRIVATE,
     policy=None,
     extra: Mapping | None = None,
 ) -> dict:
     """Build the metadata stamped on a drawer written by ``principal``.
 
-    ``owner``/``tenant`` are always derived from the principal. ``visibility``
-    defaults to private; requesting ``team`` is allowed only when ``policy``
-    grants it (see :class:`TeamPolicy`). Any reserved keys present in ``extra``
-    are dropped — the client cannot override the ACL fields.
+    ``owner``/``tenant`` are always derived from the principal. ``scope`` is
+    resolved from the requested level/id (must be a scope the caller belongs to);
+    publishing at division/enterprise scope is additionally gated by ``policy``.
+    Any reserved keys in ``extra`` are dropped.
     """
-    if visibility not in VISIBILITY_VALUES:
-        raise ScopeError(
-            f"visibility must be one of {sorted(VISIBILITY_VALUES)}, got {visibility!r}"
-        )
-    if visibility == VISIBILITY_TEAM:
-        if policy is None or not policy.can_write_team(principal):
-            raise ScopeError(
-                "not permitted to publish team-visible content for this tenant"
-            )
+    resolved = resolve_scope(principal, scope)
+    if resolved != SCOPE_PRIVATE and policy is not None and not policy.can_write(principal, resolved):
+        raise ScopeError(f"not permitted to publish at scope {resolved!r}")
 
     meta = strip_reserved(extra)
     meta.update(
@@ -124,7 +195,7 @@ def build_write_metadata(
             "room": room,
             OWNER_KEY: principal.sub,
             TENANT_KEY: principal.tenant,
-            VISIBILITY_KEY: visibility,
+            SCOPE_KEY: resolved,
         }
     )
     return meta

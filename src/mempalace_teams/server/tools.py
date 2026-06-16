@@ -1,14 +1,15 @@
 """Tenant-aware MCP tool handlers.
 
-Each handler takes a :class:`ToolContext` (carrying the verified principal) plus
-the client's tool arguments, and returns a plain JSON-serialisable dict. The
-handler derives every scope decision from ``ctx.principal`` — the client's
-arguments can only *narrow* a read or supply content, never widen access.
+Each handler takes a :class:`ToolContext` and returns a plain JSON-serialisable
+dict. Behaviour depends on ``ctx.enforce``:
 
-Only the security-critical CRUD + search surface is implemented in this
-skeleton. Knowledge-graph, diary, and tunnel tools from the upstream server are
-intentionally deferred (they need the same tenancy treatment and are tracked as
-follow-on work — see DESIGN.md "Deferred").
+* **enforced** (``enforce=True``) — every read is ACL-scoped via
+  :func:`build_read_where` and every write is resolved + gated via
+  :func:`build_write_metadata`. The caller's arguments can only narrow a read.
+* **pilot** (``enforce=False``) — reads run over the shared tenant pool (with
+  hybrid BM25 search) and writes are *tagged* with owner/scope but not gated.
+  Value-first; the attribution is still recorded so the dashboard can show
+  who-wrote-what, and the data is ready for the day enforcement is switched on.
 """
 
 from __future__ import annotations
@@ -23,6 +24,7 @@ from ..tenancy.scoping import (
     ScopeError,
     build_read_where,
     build_write_metadata,
+    pilot_write_metadata,
 )
 from .context import ToolContext
 
@@ -67,6 +69,36 @@ def _owner_where(ctx: ToolContext) -> dict:
     return {"$and": [{TENANT_KEY: ctx.principal.tenant}, {OWNER_KEY: ctx.principal.sub}]}
 
 
+def _scoped_where(ctx: ToolContext, *, wing: str = None, room: str = None, extra=None) -> dict:
+    """Build a read filter for the current mode.
+
+    Enforced: full ACL scope (tenant + private/owner-or-group) plus narrowing.
+    Pilot: tenant only (the shared pool) plus narrowing — no ACL gate.
+    ``extra`` is a list of additional equality clauses (e.g. record-type filters).
+    """
+    clauses = list(extra or [])
+    if wing:
+        clauses.append({"wing": wing})
+    if room:
+        clauses.append({"room": room})
+    if ctx.enforce:
+        clauses = build_read_where(ctx.principal)["$and"] + clauses
+    else:
+        clauses = [{TENANT_KEY: ctx.principal.tenant}] + clauses
+    if not clauses:
+        return {}
+    return clauses[0] if len(clauses) == 1 else {"$and": clauses}
+
+
+def _write_metadata(ctx: ToolContext, *, wing: str, room: str, scope: str, extra: dict) -> dict:
+    """Stamp write metadata for the current mode (enforced = resolve+gate; pilot = tag)."""
+    if ctx.enforce:
+        return build_write_metadata(
+            ctx.principal, wing=wing, room=room, scope=scope, policy=ctx.policy, extra=extra
+        )
+    return pilot_write_metadata(ctx.principal, wing=wing, room=room, scope=scope, extra=extra)
+
+
 def _today() -> str:
     return datetime.now(timezone.utc).date().isoformat()
 
@@ -78,22 +110,20 @@ def _now() -> str:
 # ── read tools ────────────────────────────────────────────────────────────--
 def tool_status(ctx: ToolContext) -> dict:
     """Palace overview, scoped to what the caller may see."""
-    where = build_read_where(ctx.principal)
-    tax = ctx.engine.taxonomy(where=where)
+    tax = ctx.engine.taxonomy(where=_scoped_where(ctx))
     tax["tenant"] = ctx.principal.tenant
     tax["principal"] = ctx.principal.sub
+    tax["enforce"] = ctx.enforce
     return tax
 
 
 def tool_get_taxonomy(ctx: ToolContext) -> dict:
-    where = build_read_where(ctx.principal)
-    tax = ctx.engine.taxonomy(where=where)
+    tax = ctx.engine.taxonomy(where=_scoped_where(ctx))
     return {"taxonomy": {w: {"count": c} for w, c in tax["wings"].items()}, "rooms": tax["rooms"]}
 
 
 def tool_list_wings(ctx: ToolContext) -> dict:
-    where = build_read_where(ctx.principal)
-    return {"wings": ctx.engine.taxonomy(where=where)["wings"]}
+    return {"wings": ctx.engine.taxonomy(where=_scoped_where(ctx))["wings"]}
 
 
 def tool_list_rooms(ctx: ToolContext, wing: str = None) -> dict:
@@ -101,7 +131,7 @@ def tool_list_rooms(ctx: ToolContext, wing: str = None) -> dict:
         wing = _sanitize_name(wing, "wing") if wing else None
     except ValueError as exc:
         return _err(str(exc))
-    where = build_read_where(ctx.principal, wing=wing)
+    where = _scoped_where(ctx, wing=wing)
     return {"wing": wing or "all", "rooms": ctx.engine.taxonomy(where=where)["rooms"]}
 
 
@@ -120,16 +150,21 @@ def tool_search(
         room = _sanitize_name(room, "room") if room else None
     except ValueError as exc:
         return _err(str(exc))
-    where = build_read_where(ctx.principal, wing=wing, room=room)
-    results = ctx.engine.search(query_text=query, where=where, n_results=limit)
+    if ctx.enforce:
+        where = build_read_where(ctx.principal, wing=wing, room=room)
+        results = ctx.engine.search(query_text=query, where=where, n_results=limit)
+    else:
+        # pilot: shared pool, full hybrid (BM25 + vector) ranking, no ACL filter.
+        results = ctx.engine.hybrid_search(
+            query_text=query, wing=wing, room=room, n_results=limit
+        )
     return {"query": query, "results": results, "count": len(results)}
 
 
 def tool_get_drawer(ctx: ToolContext, drawer_id: str) -> dict:
     if not drawer_id:
         return _err("drawer_id is required")
-    where = build_read_where(ctx.principal)
-    drawer = ctx.engine.get_drawer(drawer_id=drawer_id, where=where)
+    drawer = ctx.engine.get_drawer(drawer_id=drawer_id, where=_scoped_where(ctx))
     if drawer is None:
         return _err("drawer not found or not permitted")
     return drawer
@@ -154,12 +189,11 @@ def tool_add_drawer(
         return {"success": False, "error": "content must be a non-empty string"}
 
     try:
-        metadata = build_write_metadata(
-            ctx.principal,
+        metadata = _write_metadata(
+            ctx,
             wing=wing,
             room=room,
             scope=scope,
-            policy=ctx.policy,
             extra={"source_file": source_file or "", "added_by": ctx.principal.sub},
         )
     except ScopeError as exc:
@@ -190,8 +224,8 @@ def tool_diary_write(ctx: ToolContext, entry: str, topic: str = "general") -> di
     """Write a private diary entry — only ever visible to you, within your tenant."""
     if not entry or not isinstance(entry, str) or not entry.strip():
         return {"success": False, "error": "entry must be a non-empty string"}
-    metadata = build_write_metadata(
-        ctx.principal,
+    metadata = _write_metadata(
+        ctx,
         wing=_DIARY_WING,
         room="entries",
         scope=SCOPE_PRIVATE,
@@ -206,8 +240,7 @@ def tool_diary_write(ctx: ToolContext, entry: str, topic: str = "general") -> di
 def tool_diary_read(ctx: ToolContext, last_n: int = 10) -> dict:
     """Read your most recent diary entries (newest first)."""
     last_n = max(1, min(int(last_n), 100))
-    where = build_read_where(ctx.principal)
-    where["$and"].append({"type": "diary"})
+    where = _scoped_where(ctx, extra=[{"type": "diary"}])
     rows = ctx.engine.get_where(where=where, limit=1000)
     rows.sort(key=lambda r: r["metadata"].get("created", ""), reverse=True)
     entries = [
@@ -238,12 +271,11 @@ def tool_kg_add(
         if not val or not isinstance(val, str) or not val.strip():
             return {"success": False, "error": f"{name} must be a non-empty string"}
     try:
-        metadata = build_write_metadata(
-            ctx.principal,
+        metadata = _write_metadata(
+            ctx,
             wing=_KG_WING,
             room="facts",
             scope=scope,
-            policy=ctx.policy,
             extra={
                 "type": "kg_triple",
                 "subject": subject,
@@ -272,16 +304,14 @@ def tool_kg_query(ctx: ToolContext, entity: str, direction: str = "both") -> dic
         return _err("entity must be a non-empty string")
     if direction not in ("outgoing", "incoming", "both"):
         return _err("direction must be 'outgoing', 'incoming', or 'both'")
-    where = build_read_where(ctx.principal)
-    where["$and"].append({"type": "kg_triple"})
-    where["$and"].append({"ended": ""})
+    extra = [{"type": "kg_triple"}, {"ended": ""}]
     if direction == "outgoing":
-        where["$and"].append({"subject": entity})
+        extra.append({"subject": entity})
     elif direction == "incoming":
-        where["$and"].append({"object": entity})
+        extra.append({"object": entity})
     else:
-        where["$and"].append({"$or": [{"subject": entity}, {"object": entity}]})
-    rows = ctx.engine.get_where(where=where, limit=1000)
+        extra.append({"$or": [{"subject": entity}, {"object": entity}]})
+    rows = ctx.engine.get_where(where=_scoped_where(ctx, extra=extra), limit=1000)
     facts = [
         {
             "subject": r["metadata"].get("subject", ""),

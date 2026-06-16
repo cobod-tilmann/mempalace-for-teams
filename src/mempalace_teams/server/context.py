@@ -23,3 +23,7 @@ class ToolContext:
     engine: PalaceEngine
     policy: ScopePolicy
     audit: AuditLog | None = None
+    # When False (pilot mode), reads are not ACL-scoped and writes are tagged but
+    # not gated — value-first, "security as an afterthought". Default True keeps
+    # the enforced behaviour for the test suite and any caller that omits it.
+    enforce: bool = True

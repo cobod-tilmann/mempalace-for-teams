@@ -199,3 +199,33 @@ def build_write_metadata(
         }
     )
     return meta
+
+
+def pilot_write_metadata(
+    principal,
+    *,
+    wing: str,
+    room: str,
+    scope: str = SCOPE_PRIVATE,
+    extra: Mapping | None = None,
+) -> dict:
+    """Pilot-mode write stamping: attribution without enforcement.
+
+    Stamps ``owner``/``tenant``/``scope`` from the (unverified, pilot) principal
+    so every drawer is still *tagged* with who wrote it and at what label — but it
+    performs no membership resolution and no publisher gate. ``scope`` is stored
+    verbatim as a free label (it is not a wall in pilot mode). Client-supplied
+    reserved keys are still stripped. When enforcement is switched on later, this
+    data already carries the fields the ACL needs.
+    """
+    meta = strip_reserved(extra)
+    meta.update(
+        {
+            "wing": wing,
+            "room": room,
+            OWNER_KEY: principal.sub,
+            TENANT_KEY: principal.tenant,
+            SCOPE_KEY: scope or SCOPE_PRIVATE,
+        }
+    )
+    return meta

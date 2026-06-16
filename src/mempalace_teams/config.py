@@ -28,6 +28,12 @@ def _env(name: str, default=None):
     return os.environ.get(ENV_PREFIX + name, default)
 
 
+def _as_bool(value) -> bool:
+    if isinstance(value, bool):
+        return value
+    return str(value).strip().lower() in ("1", "true", "yes", "on")
+
+
 @dataclass
 class TeamsConfig:
     # transport / storage
@@ -40,7 +46,10 @@ class TeamsConfig:
     audit_log_path: str | None = None
 
     # auth
-    auth_mode: str = "static"  # "static" | "oidc"
+    auth_mode: str = "open"  # "open" (pilot) | "static" | "oidc"
+    # Pilot vs enforced. False (default) = value-first pilot: reads over the shared
+    # pool, writes tagged but not gated. True = ACL enforcement on every operation.
+    enforce: bool = False
     static_tokens: dict = field(default_factory=dict, repr=False)
 
     oidc_issuer: str | None = None
@@ -75,7 +84,8 @@ class TeamsConfig:
                 "COLLECTION", data.get("collection_name", DEFAULT_COLLECTION)
             ),
             audit_log_path=_env("AUDIT_LOG_PATH", data.get("audit_log_path")),
-            auth_mode=_env("AUTH_MODE", data.get("auth_mode", "static")),
+            auth_mode=_env("AUTH_MODE", data.get("auth_mode", "open")),
+            enforce=_as_bool(_env("ENFORCE", data.get("enforce", False))),
             oidc_issuer=_env("OIDC_ISSUER", data.get("oidc_issuer")),
             oidc_jwks_url=_env("OIDC_JWKS_URL", data.get("oidc_jwks_url")),
             oidc_audience=_env("OIDC_AUDIENCE", data.get("oidc_audience")),
@@ -100,8 +110,10 @@ class TeamsConfig:
         return cfg
 
     def validate(self) -> None:
-        if self.auth_mode not in ("static", "oidc"):
-            raise ValueError(f"auth_mode must be 'static' or 'oidc', got {self.auth_mode!r}")
+        if self.auth_mode not in ("open", "static", "oidc"):
+            raise ValueError(
+                f"auth_mode must be 'open', 'static' or 'oidc', got {self.auth_mode!r}"
+            )
         if self.auth_mode == "oidc" and not (self.oidc_issuer and self.oidc_jwks_url):
             raise ValueError("oidc auth_mode requires oidc_issuer and oidc_jwks_url")
         if self.auth_mode == "static" and not self.static_tokens:

@@ -18,10 +18,28 @@ It is a **separate product in a separate repo**. The core MemPalace engine is a
 track upstream fixes. See [`DESIGN.md`](DESIGN.md) for the architecture and the
 reasoning behind each decision.
 
-> Status: **alpha skeleton.** The auth + tenancy layers and the server are
-> implemented and tested; the security-critical isolation logic has an end-to-end
-> acceptance test. Deployment (containerisation, Kubernetes) is intentionally not
-> included yet — see [`deploy/README.md`](deploy/README.md).
+> Status: **alpha.** Runs in **pilot mode by default** — value-first: a shared
+> team memory with hybrid search and an activity dashboard, *no enforcement*. The
+> full auth + per-drawer ACL model is built and tested; flip `enforce=true` to turn
+> it on. Deployment (containerisation, Kubernetes) is intentionally not included
+> yet — see [`deploy/README.md`](deploy/README.md).
+
+## Running modes
+
+One switch, `enforce`:
+
+- **Pilot (default, `enforce=false`)** — value-first. No enforcement: the shared
+  palace is one team brain. Reads run over the whole pool with hybrid BM25+vector
+  search; writes are *tagged* with who wrote them and at what scope (a label, not
+  a wall). Identity comes from unverified `X-MP-User` / `X-MP-Tenant` /
+  `X-MP-Groups` headers. A read-only **dashboard** at `/dashboard` shows the
+  activity — what's been filed and by whom. ⚠️ No isolation; don't put sensitive
+  data in a pilot instance.
+- **Enforced (`enforce=true`)** — verified identity (`auth_mode=oidc`) + the
+  per-drawer ACL described below, on every read and write. Nothing to rebuild;
+  pilot data already carries the fields the ACL needs.
+
+The next section describes **enforced** mode.
 
 ## How isolation works
 
@@ -67,29 +85,34 @@ visibility *inside* it. See [`DESIGN.md`](DESIGN.md) "Decision 5" for the full m
 
 ## Authentication
 
-Pluggable, provider-agnostic. Two verifiers ship:
+Pluggable, provider-agnostic. Three modes:
 
-- **`static`** — a `token -> {sub, tenant, groups}` table loaded from a secret
-  file. No identity provider required; ideal for a small pilot and for tests.
-- **`oidc`** — validates a signed JWT against an issuer's JWKS. Works with any
-  OIDC provider (Okta, Auth0, Cognito, Entra ID, …). `sub` becomes `owner`; a
-  groups claim drives the team-write policy.
+- **`open`** (pilot default) — no verification; identity from `X-MP-*` headers,
+  used only for attribution. Pair with `enforce=false`.
+- **`static`** — a `token -> {sub, tenant, groups}` table from a secret file. No
+  IdP; for a pilot that wants real tokens, or for tests.
+- **`oidc`** — validates a signed JWT against an issuer's JWKS (Okta, Auth0,
+  Cognito, Entra ID, …). `sub` becomes `owner`; a groups claim drives scope
+  resolution and the write policy. Pair with `enforce=true` for the full model.
 
-Both produce the same `Principal`, so switching providers changes nothing else.
+All three produce the same `Principal`, so switching changes nothing downstream.
 
-## Quick start (pilot / static auth)
+## Quick start (pilot mode — zero config)
 
 ```bash
-pip install -e .                      # installs mempalace + starlette + uvicorn
-cp .env.example .env                  # edit to taste
-cp config.example.yaml config.yaml    # set a static-token table (a secret!)
-
-mempalace-teams --config config.yaml
-# or: python -m mempalace_teams --config config.yaml
+pip install -e .          # installs mempalace + starlette + uvicorn
+mempalace-teams           # pilot mode: auth_mode=open, enforce=false
+# or: python -m mempalace_teams
 ```
 
-Then point an MCP client at `http://HOST:PORT/mcp` with an
-`Authorization: Bearer <token>` header.
+- **MCP endpoint:** `http://HOST:PORT/mcp` — optionally send `X-MP-User` /
+  `X-MP-Tenant` headers to attribute writes (defaults are used otherwise).
+- **Dashboard:** open `http://HOST:PORT/dashboard` in a browser to see what's
+  been filed and by whom.
+
+To turn on enforcement later, set `auth_mode=oidc` + `enforce=true` (see
+`config.example.yaml`) and point clients at it with an `Authorization: Bearer
+<jwt>` header.
 
 ## Development
 

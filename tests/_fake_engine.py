@@ -87,6 +87,32 @@ class FakeEngine:
                 )
         return out[:n_results]
 
+    def hybrid_search(
+        self, *, query_text: str, wing: str = None, room: str = None, n_results: int = 5
+    ) -> list[dict]:
+        # Pilot mode: whole shared pool, no ACL. (Relevance ranking is the real
+        # core's job; the fake just proves nothing is filtered out.)
+        out = []
+        for did, (content, meta) in self._docs.items():
+            if wing and meta.get("wing") != wing:
+                continue
+            if room and meta.get("room") != room:
+                continue
+            out.append(
+                {
+                    "drawer_id": did,
+                    "content": content,
+                    "wing": meta.get("wing", ""),
+                    "room": meta.get("room", ""),
+                    "scope": meta.get("scope", ""),
+                    "owner": meta.get("owner", ""),
+                    "similarity": 1.0,
+                    "distance": 0.0,
+                    "matched_via": "fake",
+                }
+            )
+        return out[:n_results]
+
     def get_drawer(self, *, drawer_id: str, where: dict) -> dict | None:
         entry = self._docs.get(drawer_id)
         if not entry or not where_matches(where, entry[1]):

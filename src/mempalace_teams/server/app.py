@@ -15,11 +15,11 @@ import json
 from starlette.applications import Starlette
 from starlette.middleware import Middleware
 from starlette.requests import Request
-from starlette.responses import JSONResponse, Response
+from starlette.responses import HTMLResponse, JSONResponse, Response
 from starlette.routing import Route
 
 from ..audit import AuditLog
-from ..auth.middleware import BearerAuthMiddleware
+from ..auth.middleware import BearerAuthMiddleware, HeaderIdentityMiddleware
 from ..auth.verifier import build_verifier
 from ..engine import PalaceEngine
 from ..tenancy.policy import ScopePolicy
@@ -37,11 +37,18 @@ def create_app(config) -> Starlette:
     """Build the ASGI app from a validated :class:`TeamsConfig`."""
     config.validate()
 
-    verifier = build_verifier(config)
     engine = PalaceEngine(config.palace_path, config.collection_name)
     policy = ScopePolicy(config.scope_writer_groups)
     audit = AuditLog(config.audit_log_path)
     mcp_path = _normalize_path(config.mcp_path)
+
+    # Pilot (open) takes identity from unverified headers; static/oidc verify it.
+    if config.auth_mode == "open":
+        identity_mw = Middleware(
+            HeaderIdentityMiddleware, default_tenant=(config.default_tenant or "pilot")
+        )
+    else:
+        identity_mw = Middleware(BearerAuthMiddleware, verifier=build_verifier(config))
 
     async def health(_request: Request) -> JSONResponse:
         from .. import __version__
@@ -63,7 +70,9 @@ def create_app(config) -> Starlette:
                 status_code=400,
             )
 
-        ctx = ToolContext(principal=principal, engine=engine, policy=policy, audit=audit)
+        ctx = ToolContext(
+            principal=principal, engine=engine, policy=policy, audit=audit, enforce=config.enforce
+        )
 
         if isinstance(payload, list):
             responses = [r for item in payload if (r := handle_request(item, ctx)) is not None]
@@ -75,10 +84,21 @@ def create_app(config) -> Starlette:
         status = 200 if "result" in response else 400
         return JSONResponse(response, status_code=status)
 
+    async def dashboard(_request: Request) -> HTMLResponse:
+        from .dashboard import recent_activity, render_dashboard
+
+        if config.enforce:
+            return HTMLResponse(render_dashboard([], config.default_tenant or "", enforced=True))
+        rows = recent_activity(engine, where=None, limit=100)
+        return HTMLResponse(
+            render_dashboard(rows, config.default_tenant or "shared palace", enforced=False)
+        )
+
     return Starlette(
         routes=[
             Route("/health", health, methods=["GET"]),
+            Route("/dashboard", dashboard, methods=["GET"]),
             Route(mcp_path, mcp, methods=["POST"]),
         ],
-        middleware=[Middleware(BearerAuthMiddleware, verifier=verifier)],
+        middleware=[identity_mw],
     )

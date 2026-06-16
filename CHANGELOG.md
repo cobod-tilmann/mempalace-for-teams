@@ -4,6 +4,35 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/), and the project aims to follow
 semantic versioning.
 
+## [0.4.0] — 2026-06-16
+
+Pilot mode + a read-only activity dashboard. Value-first: prove the shared team
+memory is useful before turning enforcement on.
+
+### Added
+- **Pilot mode** (`enforce=false`, now the default). Reads run over the shared
+  tenant pool with full hybrid (BM25 + vector) search; writes are *tagged* with
+  owner/scope for attribution but not gated. Flip `enforce=true` to switch on the
+  ACL model from 0.2/0.3 — no rebuild.
+- **`open` auth mode** (now the default): identity from unverified `X-MP-User` /
+  `X-MP-Tenant` / `X-MP-Groups` headers (attribution only). The same header names
+  map onto verified OIDC claims when you graduate to `auth_mode=oidc`.
+- **Activity dashboard** at `GET /dashboard`: a server-rendered page showing what
+  has been filed and *by whom* (when, scope, wing/room, preview). Auto-refreshes.
+  Disabled under enforcement (needs an authenticated session — later).
+- `HeaderIdentityMiddleware`; `enforce` on `ToolContext`/`TeamsConfig`;
+  `pilot_write_metadata`; `PalaceEngine.hybrid_search`.
+- Tests: pilot write/search/KG, dashboard rendering, header identity. 43 total.
+
+### Changed
+- Default config is now pilot: `auth_mode=open`, `enforce=false` (was static +
+  enforced). Enforcement and the OIDC path are intact, just off by default.
+
+### Note
+Pilot mode has **no isolation** — everything in the shared palace is readable by
+anyone who can reach it. Don't put sensitive/regulated data in a pilot instance
+until `enforce=true` (+ `auth_mode=oidc`) is switched on.
+
 ## [0.3.0] — 2026-06-16
 
 Added the diary, knowledge-graph, and audit surface — all tenant- and

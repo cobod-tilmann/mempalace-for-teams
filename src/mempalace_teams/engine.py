@@ -128,6 +128,39 @@ class PalaceEngine:
             )
         return out
 
+    def hybrid_search(
+        self, *, query_text: str, wing: str = None, room: str = None, n_results: int = 5
+    ) -> list[dict]:
+        """Hybrid (BM25 + vector) search via the core searcher — no ACL filter.
+
+        Used in pilot mode, where there is no enforcement: the shared pool is
+        searched with the core's full ranking. (When enforcement is on, reads go
+        through :meth:`search` with an ACL ``where`` instead.)
+        """
+        try:
+            from mempalace.searcher import search_memories
+        except ImportError as exc:  # pragma: no cover - depends on env
+            raise EngineUnavailable(
+                "mempalace must be installed for hybrid search. pip install mempalace"
+            ) from exc
+        res = search_memories(
+            query_text, self.palace_path, wing=wing, room=room, n_results=n_results
+        )
+        out = []
+        for r in res.get("results", []):
+            out.append(
+                {
+                    "content": r.get("text", ""),
+                    "wing": r.get("wing", ""),
+                    "room": r.get("room", ""),
+                    "scope": r.get("scope", ""),
+                    "similarity": r.get("similarity"),
+                    "distance": r.get("distance"),
+                    "matched_via": r.get("matched_via", ""),
+                }
+            )
+        return out
+
     def get_drawer(self, *, drawer_id: str, where: dict) -> dict | None:
         """Fetch one drawer by id, but only if it matches the ACL ``where``."""
         col = self._get_collection()

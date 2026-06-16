@@ -229,6 +229,33 @@ where the only group level is the team. Generalising = swap the `visibility` enu
 for a resolved `scope`, and change the read clause from `visibility == team` to
 `scope ∈ my_groups`. Engine and transport are unchanged.
 
+## Decision 6 — Pilot mode first (enforcement is a switch, not a prerequisite)
+
+The enterprise scope model (Decisions 1–5) is real and tested, but *enforcing* it
+is not what proves the product is worth having. So the default mode is a
+**value-first pilot**, and enforcement is a single switch (`enforce`) flipped once
+the value is shown.
+
+- **Pilot (`enforce=false`, default):** identity from unverified headers
+  (`auth_mode=open`); the shared palace is one team brain; reads run over the whole
+  pool with the core's hybrid BM25+vector search; writes are *tagged* with
+  owner/scope (attribution + a label) but not gated. A read-only `/dashboard`
+  surfaces "what's been written, by whom" — the value story made visible.
+- **Enforced (`enforce=true`):** verified identity (`auth_mode=oidc`) + the
+  per-drawer ACL. The pilot already stamps owner/tenant/scope on every write, so
+  flipping the switch needs no data migration — the labels become walls.
+
+This is a deliberate "security as an afterthought" for an internal, non-sensitive,
+trust-the-room audience; the honest tradeoff is written down (README + CHANGELOG:
+no isolation in pilot, don't store sensitive data). The enforcement code is not
+deleted or stubbed — it's exercised by the full acceptance suite and sits behind
+the flag, so "turn on security" is a config change, not a project.
+
+It also resolves the hybrid-search gap cheaply: with enforcement off the team
+edition calls the core hybrid `search_memories()` directly (BM25 included) and
+doesn't need the ACL-`where` passthrough at all. The passthrough only matters the
+day enforcement is on and scope must *gate* search, not just label it.
+
 ## Architecture
 
 ```
@@ -267,6 +294,9 @@ for a resolved `scope`, and change the read clause from `visibility == team` to
   meant bolting one on; storing triples as drawers is simpler and consistent.)
 - **Principal-tagged audit log** (`audit.py`) — every write records *who* did it,
   for a team audit trail (distinct from the core's identity-blind write-ahead log).
+- **Pilot mode + activity dashboard** — see Decision 6. `/dashboard` renders recent
+  activity (who wrote what, when, at what scope) from the same `owner` field the
+  write path stamps, so it works unchanged once enforcement is on.
 
 ## Deferred (tracked as follow-on work)
 

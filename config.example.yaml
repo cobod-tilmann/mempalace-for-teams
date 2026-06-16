@@ -9,10 +9,19 @@ port: 8770
 mcp_path: /mcp
 palace_path: ./.mempalace-teams/palace
 collection_name: mempalace_drawers
+# Principal-tagged audit log (who wrote what). Omit for in-memory only.
+# audit_log_path: ./mempalace-teams-audit.jsonl
+
+# ── Mode ─────────────────────────────────────────────────────────────────────
+# Pilot (default) = value-first: shared pool, hybrid search, /dashboard, writes
+# tagged but NOT gated. Set enforce: true to turn on per-drawer ACL enforcement.
+enforce: false
 
 # ── Auth ─────────────────────────────────────────────────────────────────────
-# "static" for a no-IdP pilot, "oidc" for production.
-auth_mode: static
+# "open"   = pilot identity from X-MP-User / X-MP-Tenant / X-MP-Groups headers
+#            (unverified, attribution only) — pair with enforce: false.
+# "static" = token table (below). "oidc" = JWT/JWKS — pair with enforce: true.
+auth_mode: open
 
 # Static mode — the token table is a SECRET. Prefer pointing at a separate file
 # (so it can be a mounted secret) over inlining it here:

@@ -1,0 +1,25 @@
+# MemPalace for Teams — pilot-mode config baked into the Docker image.
+#
+# Pilot = value-first: a single shared team palace, NO isolation, NO OIDC.
+#   enforce: false   -> writes are tagged with owner/scope but never ACL-gated
+#   auth_mode: open  -> identity comes from unverified X-MP-* headers (attribution
+#                       only). This is NOT authentication.
+#
+# Because there is no auth, the service MUST stay localhost-only. docker-compose
+# publishes the port to 127.0.0.1 only. DO NOT expose this to the internet.
+#
+# Env vars (MEMPALACE_TEAMS_*) override every value here; the compose file sets
+# the same values so the two never drift.
+
+# ── Transport / storage ──────────────────────────────────────────────────────
+host: 0.0.0.0                 # inside the container only; host binding is 127.0.0.1
+port: 8770
+mcp_path: /mcp
+palace_path: /data/palace     # the mounted named volume — survives restarts/redeploys
+collection_name: mempalace_drawers
+
+# ── Mode ─────────────────────────────────────────────────────────────────────
+enforce: false
+
+# ── Auth ─────────────────────────────────────────────────────────────────────
+auth_mode: open

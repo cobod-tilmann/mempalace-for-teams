@@ -1,0 +1,36 @@
+# MemPalace for Teams — pilot-mode deployment (embedded store).
+#
+# Single service, embedded ChromaDB persistent store on a named volume.
+# Port is published to 127.0.0.1 ONLY: pilot mode has no auth, so the service
+# must never be internet-reachable.
+#
+# Known limitation: the embedded store is single-writer (SQLite). For concurrent
+# multi-user writes, see deploy/DOCKER.md "Known limitation: concurrency" and the
+# server-mode ChromaDB setup (separate change).
+services:
+  mempalace-teams:
+    build: .
+    image: mempalace-for-teams:pilot
+    container_name: mempalace-teams
+    restart: unless-stopped
+    ports:
+      # host:container — bound to localhost so the no-auth pilot is not exposed.
+      - "127.0.0.1:5555:8770"
+    volumes:
+      - palace-data:/data/palace
+    environment:
+      MEMPALACE_TEAMS_HOST: "0.0.0.0"
+      MEMPALACE_TEAMS_PORT: "8770"
+      MEMPALACE_TEAMS_PALACE_PATH: "/data/palace"
+      MEMPALACE_TEAMS_ENFORCE: "false"
+      MEMPALACE_TEAMS_AUTH_MODE: "open"
+    healthcheck:
+      # Probe GET /health on the internal port. No curl in the slim image — use python.
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8770/health').status==200 else 1)"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 40s
+
+volumes:
+  palace-data:

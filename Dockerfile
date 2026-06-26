@@ -24,10 +24,11 @@ COPY pyproject.toml README.md ./
 COPY src ./src
 COPY deploy/config.pilot.yaml ./config.pilot.yaml
 
-# Install the package, then PIN the core engine explicitly. Doing the pin last
-# guarantees mempalace==3.3.5 regardless of what the floating ">=3.3" resolves
-# to at build time.
-RUN pip install . \
+# Install the package WITH the oidc extra (PyJWT[crypto]) so all auth modes —
+# open (pilot), static, and oidc — are selectable at runtime via config/env.
+# Then PIN the core engine explicitly. Doing the pin last guarantees
+# mempalace==3.3.5 regardless of what the floating ">=3.3" resolves to at build.
+RUN pip install ".[oidc]" \
     && pip install "mempalace==3.3.5"
 
 # Run as a non-root user; the palace lives on a mounted volume at /data/palace.
@@ -38,6 +39,10 @@ USER appuser
 
 # Bind to all interfaces INSIDE the container; compose publishes only to
 # 127.0.0.1 on the host (pilot mode has no auth — never internet-reachable).
+#
+# ENFORCE / AUTH_MODE here are SAFE DEFAULTS (value-first pilot), not a lock-in.
+# Override them via compose `environment:` or `docker run -e` to select enforced
+# mode and static-token / OIDC auth — see deploy/DOCKER.md "Modes & auth".
 ENV MEMPALACE_TEAMS_HOST=0.0.0.0 \
     MEMPALACE_TEAMS_PORT=8770 \
     MEMPALACE_TEAMS_PALACE_PATH=/data/palace \

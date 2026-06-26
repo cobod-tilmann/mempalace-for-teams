@@ -69,6 +69,51 @@ Config precedence is **env > YAML > default** (prefix `MEMPALACE_TEAMS_`). The
 image bakes [`config.pilot.yaml`](config.pilot.yaml); the compose `environment:`
 block sets the same values so they never drift. Override any of them there.
 
+## Modes & auth (configurable)
+
+Pilot/open is the **default**, but every mode the server implements is selectable
+at runtime via env — no rebuild. The image installs the `oidc` extra, so OIDC
+works out of the box.
+
+| `AUTH_MODE` | What it does | `ENFORCE` | Extra setup |
+|-------------|--------------|-----------|-------------|
+| `open` (default) | Identity from unverified `X-MP-*` headers. Attribution only — **not** authentication. | `false` | none; **localhost-only** |
+| `static` | Authenticated bearer tokens from a mounted secret table. No IdP. | `false` or `true` | mount the token file, set `STATIC_TOKENS_FILE` |
+| `oidc` | Validate signed JWTs against an issuer's JWKS. | `true` | set `OIDC_ISSUER` + `OIDC_JWKS_URL` (+ audience) |
+
+`ENFORCE=true` turns on per-drawer ACL enforcement (tenant isolation + scope
+gating). It is independent of `AUTH_MODE`, but only meaningful with a verified
+identity (`static`/`oidc`).
+
+**Static-token auth.** Create a secret table (never commit it):
+
+```json
+{
+  "tok-alice": { "sub": "alice", "tenant": "acme", "groups": ["team:payments"] },
+  "tok-bob":   { "sub": "bob",   "tenant": "acme", "groups": ["team:payments"] }
+}
+```
+
+In `docker-compose.yml`, uncomment the bind-mount and set:
+
+```yaml
+    environment:
+      MEMPALACE_TEAMS_AUTH_MODE: "static"
+      MEMPALACE_TEAMS_STATIC_TOKENS_FILE: "/secrets/static_tokens.json"
+      # MEMPALACE_TEAMS_ENFORCE: "true"   # optional: turn on ACL enforcement
+    volumes:
+      - ./secrets/static_tokens.json:/secrets/static_tokens.json:ro
+```
+
+Clients then send `Authorization: Bearer tok-alice` instead of `X-MP-*` headers.
+
+**OIDC auth.** Set `AUTH_MODE=oidc`, `ENFORCE=true`, and the `OIDC_*` vars
+(see the commented block in compose). Provider-agnostic (Okta, Auth0, Cognito,
+Entra ID, …).
+
+> Pilot/open mode **must** stay localhost-only (no auth). With `static`/`oidc`
+> you may widen the published port, but never expose it to the public internet.
+
 ## Known limitation: concurrency
 
 The embedded ChromaDB store is **SQLite-backed and single-writer**. This was

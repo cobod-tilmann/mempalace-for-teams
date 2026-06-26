@@ -15,15 +15,35 @@ services:
     restart: unless-stopped
     ports:
       # host:container — bound to localhost so the no-auth pilot is not exposed.
+      # If you switch to static/oidc auth you MAY widen this (e.g. "5555:8770"),
+      # but never put it on the public internet (project constraint).
       - "127.0.0.1:5555:8770"
     volumes:
       - palace-data:/data/palace
+      # To use static-token or OIDC auth, mount the secret token table (kept out
+      # of the image and out of git). Then set STATIC_TOKENS_FILE below.
+      # - ./secrets/static_tokens.json:/secrets/static_tokens.json:ro
     environment:
       MEMPALACE_TEAMS_HOST: "0.0.0.0"
       MEMPALACE_TEAMS_PORT: "8770"
       MEMPALACE_TEAMS_PALACE_PATH: "/data/palace"
+
+      # ── Mode & auth (env overrides the baked config; pilot is the default) ──
+      # Pilot (default): value-first, no ACL gate, identity from unverified
+      # X-MP-* headers. Safe only behind the localhost-only port binding above.
       MEMPALACE_TEAMS_ENFORCE: "false"
-      MEMPALACE_TEAMS_AUTH_MODE: "open"
+      MEMPALACE_TEAMS_AUTH_MODE: "open"      # "open" | "static" | "oidc"
+
+      # Static-token auth (no IdP): authenticated bearer tokens from a mounted
+      # secret table. Uncomment, set AUTH_MODE=static, and mount the file above.
+      # MEMPALACE_TEAMS_STATIC_TOKENS_FILE: "/secrets/static_tokens.json"
+
+      # OIDC auth (production): validate JWTs against an issuer's JWKS. Pair with
+      # ENFORCE=true. PyJWT[crypto] is already in the image.
+      # MEMPALACE_TEAMS_OIDC_ISSUER: "https://issuer.example.com/"
+      # MEMPALACE_TEAMS_OIDC_JWKS_URL: "https://issuer.example.com/.well-known/jwks.json"
+      # MEMPALACE_TEAMS_OIDC_AUDIENCE: "mempalace-teams"
+      # MEMPALACE_TEAMS_DEFAULT_TENANT: "acme"
     healthcheck:
       # Probe GET /health on the internal port. No curl in the slim image — use python.
       test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8770/health').status==200 else 1)"]

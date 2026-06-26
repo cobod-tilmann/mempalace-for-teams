@@ -7,14 +7,19 @@ semantic versioning.
 ## [Unreleased]
 
 ### Added
-- **Docker deployment for pilot mode** (`deploy/DOCKER.md`): a `Dockerfile`
-  (`python:3.11-slim`, package + core engine pinned to `mempalace==3.3.5`) and a
-  `docker-compose.yml` — single service, named volume for the palace (survives
-  restarts), port published to `127.0.0.1` only (pilot has no auth), healthcheck
-  on `GET /health`. All auth modes (`open`/`static`/`oidc`) and `enforce` are
-  selectable via `MEMPALACE_TEAMS_*` env; the image installs the `oidc` extra.
-  The core pin lives only in the image — `pyproject.toml`'s `>=3.3` floor is
-  unchanged.
+- **Docker deployment** (`deploy/DOCKER.md`): a `Dockerfile` (`python:3.11-slim`,
+  package + core engine pinned to `mempalace==3.3.5`) and a `docker-compose.yml`
+  — single service, named volume for the palace (survives restarts), port
+  published to `127.0.0.1` only, healthcheck on `GET /health`. The image installs
+  the `oidc` extra so all auth modes work; the core pin lives only in the image,
+  so `pyproject.toml`'s `>=3.3` floor is unchanged.
+- **Default Docker auth is `static`** (verified per-user bearer tokens), with
+  `enforce=false` (value-first shared reads + dashboard). Real identities mean
+  every write is correctly attributed, so the data is enforce-ready with no
+  migration. `open` and `oidc` remain selectable via `MEMPALACE_TEAMS_*` env.
+- **`deploy/gen_static_tokens.py`**: generates the secret token table
+  (`deploy/secrets/static_tokens.json`, gitignored) and prints each user's token.
+  The server fails closed if the table is missing.
 - Concurrency verdict documented: a single container handles concurrent
   multi-user writes safely (one in-process Chroma client serializes them);
   multiple replicas on the embedded store split-brain — use ChromaDB server mode

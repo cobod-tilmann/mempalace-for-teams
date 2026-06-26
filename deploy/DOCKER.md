@@ -1,23 +1,55 @@
-# Docker deployment (pilot mode, single-server)
+# Docker deployment (single-server, static-auth)
 
-Containerized **pilot-mode** MemPalace for Teams: one shared team palace, no
-isolation, no OIDC. Implements the container described in
+Containerized MemPalace for Teams for a single-server team pilot: one shared
+palace, **static bearer-token auth** (real per-user identities), `enforce=false`
+(value-first — shared reads, dashboard on). Implements the container described in
 [`deploy/README.md`](README.md) ("Deferred work" item 1).
 
-> ⚠️ **No authentication.** Pilot mode runs `enforce: false` + `auth_mode: open`:
-> identity is read from unverified `X-MP-*` headers (attribution only). The
-> compose file therefore publishes the port to **`127.0.0.1` only**. Do **not**
-> bind it to a public interface or put it on the internet — anyone who can reach
-> the port can read and write the whole palace.
+> 🔑 **Default auth is static.** Each user gets a bearer token mapped to a
+> verified `{sub, tenant, groups}`, so every write is correctly attributed —
+> which future-proofs the data for the day you switch enforcement on. The token
+> table is a **secret**: it is not baked into the image, and the server **fails
+> closed** (refuses to start) if it is missing. Generate it before first run
+> (below). The port is still published to **`127.0.0.1` only** — never put it on
+> the public internet.
 
 ## What you get
 
 - Python 3.11-slim image, the package installed, core engine **pinned to
   `mempalace==3.3.5`** (the pin lives only in the image — upstream's `>=3.3`
-  floor is untouched).
+  floor is untouched). The `oidc` extra is installed, so all auth modes work.
+- Static bearer-token auth by default; `open` and `oidc` selectable via env.
 - Embedded ChromaDB persistent store on a named volume (`palace-data`) → memory
   survives container restarts and redeploys.
 - `restart: unless-stopped`, healthcheck on `GET /health`.
+
+## Generating static-auth tokens (do this first)
+
+The deployment reads a secret token table from
+`deploy/secrets/static_tokens.json` (gitignored; mounted into the container at
+`/secrets/static_tokens.json`). Generate it with the helper:
+
+```bash
+# From the repo root: two users in tenant "acme", both on the team:eng group
+python deploy/gen_static_tokens.py --tenant acme --groups team:eng alice bob
+```
+
+It prints each user's token and writes the file:
+
+```
+  alice  tok-XQ8…   tenant=acme groups=team:eng
+  bob    tok-7mPz…  tenant=acme groups=team:eng
+```
+
+- Per-user groups: `python deploy/gen_static_tokens.py --tenant acme "carol=team:eng,div:retail"`
+- Add one user later (keeps others' tokens): add `--merge dave`
+- The file is a secret — gitignored, never commit it. Distribute each token to
+  its user out-of-band.
+
+> Group ids use the scope ladder convention (`team:`/`div:`/`org:`). To make
+> shared data future-proof for enforcement, write drawers with an **explicit**
+> `scope` equal to a group id you generated (e.g. `"team:eng"`) — not the
+> symbolic `"team"`, which only resolves once `enforce=true`.
 
 ## Build & run
 
@@ -32,31 +64,32 @@ model (needs outbound internet once); it is then cached in the container layer.
 ### Verify
 
 ```bash
-curl http://127.0.0.1:5555/health        # {"status":"ok",...}
-curl http://127.0.0.1:5555/dashboard     # HTML activity dashboard
+curl http://127.0.0.1:5555/health        # {"status":"ok",...}   (no auth)
+curl http://127.0.0.1:5555/dashboard     # HTML activity dashboard (no auth)
 ```
 
 ## Point an MCP client at it
 
-The MCP endpoint is **`POST http://127.0.0.1:5555/mcp`**. Pilot identity is sent
-as headers (unverified, attribution only):
+The MCP endpoint is **`POST http://127.0.0.1:5555/mcp`**. With static auth, send
+the user's token as a bearer header:
 
 ```
-X-MP-User:   alice
-X-MP-Tenant: acme
-X-MP-Groups: team:payments
+Authorization: Bearer tok-XQ8…
 ```
 
-Example `tools/call` (file a drawer):
+Example `tools/call` (file a drawer, shared to the team scope):
 
 ```bash
 curl -s http://127.0.0.1:5555/mcp \
   -H 'content-type: application/json' \
-  -H 'X-MP-User: alice' -H 'X-MP-Tenant: acme' \
+  -H 'Authorization: Bearer tok-XQ8…' \
   -d '{"jsonrpc":"2.0","id":1,"method":"tools/call",
        "params":{"name":"mempalace_add_drawer",
-                 "arguments":{"wing":"proj","room":"notes","content":"hello","scope":"team"}}}'
+                 "arguments":{"wing":"proj","room":"notes","content":"hello","scope":"team:eng"}}}'
 ```
+
+`owner` and `tenant` are taken from the token (not the request), so they cannot
+be spoofed. A missing or unknown token gets `401`.
 
 ## Activity dashboard
 
@@ -82,48 +115,32 @@ block sets the same values so they never drift. Override any of them there.
 
 ## Modes & auth (configurable)
 
-Pilot/open is the **default**, but every mode the server implements is selectable
-at runtime via env — no rebuild. The image installs the `oidc` extra, so OIDC
-works out of the box.
+**`static` is the default.** Every mode is selectable at runtime via env — no
+rebuild. The image installs the `oidc` extra, so OIDC works out of the box.
 
 | `AUTH_MODE` | What it does | `ENFORCE` | Extra setup |
 |-------------|--------------|-----------|-------------|
-| `open` (default) | Identity from unverified `X-MP-*` headers. Attribution only — **not** authentication. | `false` | none; **localhost-only** |
-| `static` | Authenticated bearer tokens from a mounted secret table. No IdP. | `false` or `true` | mount the token file, set `STATIC_TOKENS_FILE` |
+| `static` (default) | Verified bearer tokens from a mounted secret table. No IdP. | `false` (default) or `true` | generate + mount the token file (above) |
+| `open` | Identity from unverified `X-MP-*` headers. Attribution only — **not** authentication. | `false` | none; **localhost-only**; remove the token mount |
 | `oidc` | Validate signed JWTs against an issuer's JWKS. | `true` | set `OIDC_ISSUER` + `OIDC_JWKS_URL` (+ audience) |
 
-`ENFORCE=true` turns on per-drawer ACL enforcement (tenant isolation + scope
-gating). It is independent of `AUTH_MODE`, but only meaningful with a verified
-identity (`static`/`oidc`).
+`ENFORCE` is independent of `AUTH_MODE`. The default `enforce=false` means writes
+are *attributed* (real `owner`/`tenant`/`scope`) but reads are not ACL-gated —
+the shared "team brain". Setting `ENFORCE=true` turns on per-drawer isolation +
+scope gating; only meaningful with verified identity (`static`/`oidc`). The data
+written under `enforce=false` is already enforce-ready, so flipping it later
+needs no migration.
 
-**Static-token auth.** Create a secret table (never commit it):
+**Switch to `open` (no-auth demo).** Set `AUTH_MODE=open` and remove the
+token-table bind-mount in `docker-compose.yml`. Identity then comes from
+unverified `X-MP-User` / `X-MP-Tenant` / `X-MP-Groups` headers — localhost-only.
 
-```json
-{
-  "tok-alice": { "sub": "alice", "tenant": "acme", "groups": ["team:payments"] },
-  "tok-bob":   { "sub": "bob",   "tenant": "acme", "groups": ["team:payments"] }
-}
-```
-
-In `docker-compose.yml`, uncomment the bind-mount and set:
-
-```yaml
-    environment:
-      MEMPALACE_TEAMS_AUTH_MODE: "static"
-      MEMPALACE_TEAMS_STATIC_TOKENS_FILE: "/secrets/static_tokens.json"
-      # MEMPALACE_TEAMS_ENFORCE: "true"   # optional: turn on ACL enforcement
-    volumes:
-      - ./secrets/static_tokens.json:/secrets/static_tokens.json:ro
-```
-
-Clients then send `Authorization: Bearer tok-alice` instead of `X-MP-*` headers.
-
-**OIDC auth.** Set `AUTH_MODE=oidc`, `ENFORCE=true`, and the `OIDC_*` vars
+**Switch to `oidc`.** Set `AUTH_MODE=oidc`, `ENFORCE=true`, and the `OIDC_*` vars
 (see the commented block in compose). Provider-agnostic (Okta, Auth0, Cognito,
 Entra ID, …).
 
-> Pilot/open mode **must** stay localhost-only (no auth). With `static`/`oidc`
-> you may widen the published port, but never expose it to the public internet.
+> `open` mode **must** stay localhost-only (no auth). With `static`/`oidc` you
+> may widen the published port, but never expose it to the public internet.
 
 ## Known limitation: concurrency
 

@@ -1,12 +1,17 @@
-# MemPalace for Teams — pilot-mode deployment (embedded store).
+# MemPalace for Teams — pilot deployment (embedded store, static-auth default).
 #
 # Single service, embedded ChromaDB persistent store on a named volume.
-# Port is published to 127.0.0.1 ONLY: pilot mode has no auth, so the service
-# must never be internet-reachable.
+# Default auth = static (real per-user bearer tokens); enforce stays false
+# (value-first shared pilot). The service still binds to 127.0.0.1 only.
 #
-# Known limitation: the embedded store is single-writer (SQLite). For concurrent
-# multi-user writes, see deploy/DOCKER.md "Known limitation: concurrency" and the
-# server-mode ChromaDB setup (separate change).
+# BEFORE FIRST RUN: generate the secret token table (the server fails closed
+# without it). From the repo root:
+#   python deploy/gen_static_tokens.py --tenant acme --groups team:eng alice bob
+# That writes deploy/secrets/static_tokens.json (gitignored) and prints each
+# user's token. See deploy/DOCKER.md "Generating static-auth tokens".
+#
+# Known limitation: the embedded store is single-writer (SQLite). See
+# deploy/DOCKER.md "Known limitation: concurrency".
 services:
   mempalace-teams:
     build: .
@@ -14,32 +19,30 @@ services:
     container_name: mempalace-teams
     restart: unless-stopped
     ports:
-      # host:container — bound to localhost so the no-auth pilot is not exposed.
-      # If you switch to static/oidc auth you MAY widen this (e.g. "5555:8770"),
-      # but never put it on the public internet (project constraint).
+      # host:container — bound to localhost. Static auth is on, but the project
+      # constraint stands: never put this on the public internet.
       - "127.0.0.1:5555:8770"
     volumes:
       - palace-data:/data/palace
-      # To use static-token or OIDC auth, mount the secret token table (kept out
-      # of the image and out of git). Then set STATIC_TOKENS_FILE below.
-      # - ./secrets/static_tokens.json:/secrets/static_tokens.json:ro
+      # The secret token table (generated; kept out of the image and out of git).
+      - ./deploy/secrets/static_tokens.json:/secrets/static_tokens.json:ro
     environment:
       MEMPALACE_TEAMS_HOST: "0.0.0.0"
       MEMPALACE_TEAMS_PORT: "8770"
       MEMPALACE_TEAMS_PALACE_PATH: "/data/palace"
 
-      # ── Mode & auth (env overrides the baked config; pilot is the default) ──
-      # Pilot (default): value-first, no ACL gate, identity from unverified
-      # X-MP-* headers. Safe only behind the localhost-only port binding above.
+      # ── Mode & auth (env overrides the baked config) ──
+      # Default: static auth (verified bearer tokens) + enforce=false (shared
+      # pilot reads, dashboard on). Real identities now → data is enforce-ready.
       MEMPALACE_TEAMS_ENFORCE: "false"
-      MEMPALACE_TEAMS_AUTH_MODE: "open"      # "open" | "static" | "oidc"
+      MEMPALACE_TEAMS_AUTH_MODE: "static"    # "open" | "static" | "oidc"
+      MEMPALACE_TEAMS_STATIC_TOKENS_FILE: "/secrets/static_tokens.json"
 
-      # Static-token auth (no IdP): authenticated bearer tokens from a mounted
-      # secret table. Uncomment, set AUTH_MODE=static, and mount the file above.
-      # MEMPALACE_TEAMS_STATIC_TOKENS_FILE: "/secrets/static_tokens.json"
-
-      # OIDC auth (production): validate JWTs against an issuer's JWKS. Pair with
-      # ENFORCE=true. PyJWT[crypto] is already in the image.
+      # To go password-free for a throwaway demo instead, set AUTH_MODE=open and
+      # remove the token-table mount above (identity then from unverified X-MP-*
+      # headers — localhost-only).
+      #
+      # OIDC auth (production): set AUTH_MODE=oidc + ENFORCE=true. PyJWT is baked in.
       # MEMPALACE_TEAMS_OIDC_ISSUER: "https://issuer.example.com/"
       # MEMPALACE_TEAMS_OIDC_JWKS_URL: "https://issuer.example.com/.well-known/jwks.json"
       # MEMPALACE_TEAMS_OIDC_AUDIENCE: "mempalace-teams"

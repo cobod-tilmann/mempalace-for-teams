@@ -38,16 +38,23 @@ RUN useradd --create-home --uid 10001 appuser \
 USER appuser
 
 # Bind to all interfaces INSIDE the container; compose publishes only to
-# 127.0.0.1 on the host (pilot mode has no auth — never internet-reachable).
+# 127.0.0.1 on the host.
 #
-# ENFORCE / AUTH_MODE here are SAFE DEFAULTS (value-first pilot), not a lock-in.
-# Override them via compose `environment:` or `docker run -e` to select enforced
-# mode and static-token / OIDC auth — see deploy/DOCKER.md "Modes & auth".
+# DEFAULT AUTH = static: real per-user identities from a bearer-token table, so
+# every write is attributed to a verified user (this future-proofs the data for
+# the day enforcement is switched on). The token table is a SECRET and is NOT
+# baked into the image — mount it at STATIC_TOKENS_FILE. With no table the server
+# fails closed (refuses to start): generate one with deploy/gen_static_tokens.py.
+#
+# ENFORCE stays false (value-first pilot: shared reads, dashboard on). Override
+# any of these via compose / `docker run -e` to select open/oidc auth or turn
+# enforcement on — see deploy/DOCKER.md "Modes & auth".
 ENV MEMPALACE_TEAMS_HOST=0.0.0.0 \
     MEMPALACE_TEAMS_PORT=8770 \
     MEMPALACE_TEAMS_PALACE_PATH=/data/palace \
     MEMPALACE_TEAMS_ENFORCE=false \
-    MEMPALACE_TEAMS_AUTH_MODE=open
+    MEMPALACE_TEAMS_AUTH_MODE=static \
+    MEMPALACE_TEAMS_STATIC_TOKENS_FILE=/secrets/static_tokens.json
 
 EXPOSE 8770
 

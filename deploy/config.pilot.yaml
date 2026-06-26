@@ -1,12 +1,16 @@
-# MemPalace for Teams — pilot-mode config baked into the Docker image.
+# MemPalace for Teams — pilot config baked into the Docker image.
 #
-# Pilot = value-first: a single shared team palace, NO isolation, NO OIDC.
-#   enforce: false   -> writes are tagged with owner/scope but never ACL-gated
-#   auth_mode: open  -> identity comes from unverified X-MP-* headers (attribution
-#                       only). This is NOT authentication.
+# Pilot = value-first (enforce: false): a single shared team palace, reads over
+# the whole pool, dashboard on. Default auth is STATIC: real per-user bearer
+# tokens, so every write is attributed to a verified identity and the data is
+# ready for the day enforcement is switched on.
 #
-# Because there is no auth, the service MUST stay localhost-only. docker-compose
-# publishes the port to 127.0.0.1 only. DO NOT expose this to the internet.
+#   enforce: false   -> writes tagged with owner/scope but not ACL-gated yet
+#   auth_mode: static-> verified bearer tokens from a mounted secret table
+#                       (static_tokens_file). The table is NOT in this image.
+#
+# The server fails closed if the token table is missing/empty. Generate it with
+# deploy/gen_static_tokens.py and mount it (docker-compose does this).
 #
 # Env vars (MEMPALACE_TEAMS_*) override every value here; the compose file sets
 # the same values so the two never drift.
@@ -22,4 +26,5 @@ collection_name: mempalace_drawers
 enforce: false
 
 # ── Auth ─────────────────────────────────────────────────────────────────────
-auth_mode: open
+auth_mode: static
+static_tokens_file: /secrets/static_tokens.json

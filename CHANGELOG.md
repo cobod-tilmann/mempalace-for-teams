@@ -4,6 +4,22 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/), and the project aims to follow
 semantic versioning.
 
+## [Unreleased]
+
+### Added
+- **Docker deployment for pilot mode** (`deploy/DOCKER.md`): a `Dockerfile`
+  (`python:3.11-slim`, package + core engine pinned to `mempalace==3.3.5`) and a
+  `docker-compose.yml` — single service, named volume for the palace (survives
+  restarts), port published to `127.0.0.1` only (pilot has no auth), healthcheck
+  on `GET /health`. All auth modes (`open`/`static`/`oidc`) and `enforce` are
+  selectable via `MEMPALACE_TEAMS_*` env; the image installs the `oidc` extra.
+  The core pin lives only in the image — `pyproject.toml`'s `>=3.3` floor is
+  unchanged.
+- Concurrency verdict documented: a single container handles concurrent
+  multi-user writes safely (one in-process Chroma client serializes them);
+  multiple replicas on the embedded store split-brain — use ChromaDB server mode
+  for that.
+
 ## [0.4.0] — 2026-06-16
 
 Pilot mode + a read-only activity dashboard. Value-first: prove the shared team

@@ -58,6 +58,17 @@ curl -s http://127.0.0.1:5555/mcp \
                  "arguments":{"wing":"proj","room":"notes","content":"hello","scope":"team"}}}'
 ```
 
+## Activity dashboard
+
+A read-only activity page (no auth, exempt like `/health`) is served on the same
+port:
+
+**http://127.0.0.1:5555/dashboard**
+
+It auto-refreshes every 15s and shows what's been filed and by whom. In pilot
+mode it covers the shared pool; under `enforce=true` it renders an empty
+enforced-mode page.
+
 ## Data & persistence
 
 The palace lives in the `palace-data` named volume mounted at `/data/palace`.

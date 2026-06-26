@@ -1,8 +1,8 @@
-# Deployment (not built yet)
+# Deployment
 
-The target host is **AWS EKS** (managed Kubernetes). Deployment artifacts are
-**deliberately not in this repo yet** — the current pass is the design + the
-application skeleton. This file records the plan so the design stays
+A single-server **Docker** deployment for pilot mode is now available — see
+[`DOCKER.md`](DOCKER.md). The full **AWS EKS** (managed Kubernetes) path is still
+**deferred**: this file records that plan so the design stays
 deployment-compatible and the later pass has a clear starting point.
 
 The application is already built to be deploy-ready:
@@ -15,8 +15,10 @@ The application is already built to be deploy-ready:
 
 ## Deferred work (a later pass)
 
-1. **Container image** — a Dockerfile installing the package + `mempalace`,
-   running `python -m mempalace_teams`. Publish to a registry (ECR).
+1. **Container image** — ✅ done for the single-server pilot (see
+   [`DOCKER.md`](DOCKER.md)): a Dockerfile installing the package + a pinned
+   `mempalace`, running `python -m mempalace_teams`. Still to do for EKS:
+   publish to a registry (ECR).
 2. **Kubernetes manifests / Helm chart** — Deployment (N replicas), Service,
    Ingress (ALB) with TLS terminating the HTTPS MCP endpoint, readiness/liveness
    probes on `GET /health`.

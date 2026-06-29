@@ -27,22 +27,32 @@ palace, **static bearer-token auth** (real per-user identities), `enforce=false`
 
 The deployment reads a secret token table from
 `deploy/secrets/static_tokens.json` (gitignored; mounted into the container at
-`/secrets/static_tokens.json`). Generate it with the helper:
+`/secrets/static_tokens.json`). Generate it with the bundled helper — there are
+two equivalent versions, pick whichever fits the host:
+
+**PowerShell** (Windows, no Python needed):
+
+```powershell
+# From the repo root: two users in tenant "acme", both on the team:eng group
+./deploy/gen_static_tokens.ps1 -Tenant acme -Groups team:eng alice bob
+```
+
+**Python** (any OS with Python 3):
 
 ```bash
-# From the repo root: two users in tenant "acme", both on the team:eng group
 python deploy/gen_static_tokens.py --tenant acme --groups team:eng alice bob
 ```
 
-It prints each user's token and writes the file:
+Either prints each user's token and writes the same JSON file:
 
 ```
   alice  tok-XQ8…   tenant=acme groups=team:eng
   bob    tok-7mPz…  tenant=acme groups=team:eng
 ```
 
-- Per-user groups: `python deploy/gen_static_tokens.py --tenant acme "carol=team:eng,div:retail"`
-- Add one user later (keeps others' tokens): add `--merge dave`
+- Per-user groups override the shared list — PS: `"carol=team:eng,div:retail"`,
+  Python: same `"carol=team:eng,div:retail"` positional.
+- Add one user later (keeps others' tokens): PS `-Merge dave`, Python `--merge dave`.
 - The file is a secret — gitignored, never commit it. Distribute each token to
   its user out-of-band.
 

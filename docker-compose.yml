@@ -5,8 +5,9 @@
 # (value-first shared pilot). The service still binds to 127.0.0.1 only.
 #
 # BEFORE FIRST RUN: generate the secret token table (the server fails closed
-# without it). From the repo root:
-#   python deploy/gen_static_tokens.py --tenant acme --groups team:eng alice bob
+# without it). From the repo root, PowerShell or Python:
+#   ./deploy/gen_static_tokens.ps1 -Tenant acme -Groups team:eng alice bob
+#   python  deploy/gen_static_tokens.py --tenant acme --groups team:eng alice bob
 # That writes deploy/secrets/static_tokens.json (gitignored) and prints each
 # user's token. See deploy/DOCKER.md "Generating static-auth tokens".
 #

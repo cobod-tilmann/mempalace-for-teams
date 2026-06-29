@@ -17,9 +17,10 @@ semantic versioning.
   `enforce=false` (value-first shared reads + dashboard). Real identities mean
   every write is correctly attributed, so the data is enforce-ready with no
   migration. `open` and `oidc` remain selectable via `MEMPALACE_TEAMS_*` env.
-- **`deploy/gen_static_tokens.py`**: generates the secret token table
-  (`deploy/secrets/static_tokens.json`, gitignored) and prints each user's token.
-  The server fails closed if the table is missing.
+- **Token generator** in two equivalent flavors — `deploy/gen_static_tokens.py`
+  (any OS) and `deploy/gen_static_tokens.ps1` (Windows, no Python needed):
+  generate the secret token table (`deploy/secrets/static_tokens.json`,
+  gitignored) and print each user's token. The server fails closed if missing.
 - Concurrency verdict documented: a single container handles concurrent
   multi-user writes safely (one in-process Chroma client serializes them);
   multiple replicas on the embedded store split-brain — use ChromaDB server mode

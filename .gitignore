@@ -18,6 +18,7 @@ config.yaml
 *.tokens.json
 *.tokens.yaml
 static_tokens.*
+deploy/secrets/
 
 # Local palace data
 *.sqlite3

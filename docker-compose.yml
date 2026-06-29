@@ -1,0 +1,60 @@
+# MemPalace for Teams — pilot deployment (embedded store, static-auth default).
+#
+# Single service, embedded ChromaDB persistent store on a named volume.
+# Default auth = static (real per-user bearer tokens); enforce stays false
+# (value-first shared pilot). The service still binds to 127.0.0.1 only.
+#
+# BEFORE FIRST RUN: generate the secret token table (the server fails closed
+# without it). From the repo root, PowerShell or Python:
+#   ./deploy/gen_static_tokens.ps1 -Tenant acme -Groups team:eng alice bob
+#   python  deploy/gen_static_tokens.py --tenant acme --groups team:eng alice bob
+# That writes deploy/secrets/static_tokens.json (gitignored) and prints each
+# user's token. See deploy/DOCKER.md "Generating static-auth tokens".
+#
+# Known limitation: the embedded store is single-writer (SQLite). See
+# deploy/DOCKER.md "Known limitation: concurrency".
+services:
+  mempalace-teams:
+    build: .
+    image: mempalace-for-teams:pilot
+    container_name: mempalace-teams
+    restart: unless-stopped
+    ports:
+      # host:container — bound to localhost. Static auth is on, but the project
+      # constraint stands: never put this on the public internet.
+      - "127.0.0.1:5555:8770"
+    volumes:
+      - palace-data:/data/palace
+      # The secret token table (generated; kept out of the image and out of git).
+      - ./deploy/secrets/static_tokens.json:/secrets/static_tokens.json:ro
+    environment:
+      MEMPALACE_TEAMS_HOST: "0.0.0.0"
+      MEMPALACE_TEAMS_PORT: "8770"
+      MEMPALACE_TEAMS_PALACE_PATH: "/data/palace"
+
+      # ── Mode & auth (env overrides the baked config) ──
+      # Default: static auth (verified bearer tokens) + enforce=false (shared
+      # pilot reads, dashboard on). Real identities now → data is enforce-ready.
+      MEMPALACE_TEAMS_ENFORCE: "false"
+      MEMPALACE_TEAMS_AUTH_MODE: "static"    # "open" | "static" | "oidc"
+      MEMPALACE_TEAMS_STATIC_TOKENS_FILE: "/secrets/static_tokens.json"
+
+      # To go password-free for a throwaway demo instead, set AUTH_MODE=open and
+      # remove the token-table mount above (identity then from unverified X-MP-*
+      # headers — localhost-only).
+      #
+      # OIDC auth (production): set AUTH_MODE=oidc + ENFORCE=true. PyJWT is baked in.
+      # MEMPALACE_TEAMS_OIDC_ISSUER: "https://issuer.example.com/"
+      # MEMPALACE_TEAMS_OIDC_JWKS_URL: "https://issuer.example.com/.well-known/jwks.json"
+      # MEMPALACE_TEAMS_OIDC_AUDIENCE: "mempalace-teams"
+      # MEMPALACE_TEAMS_DEFAULT_TENANT: "acme"
+    healthcheck:
+      # Probe GET /health on the internal port. No curl in the slim image — use python.
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8770/health').status==200 else 1)"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 40s
+
+volumes:
+  palace-data:

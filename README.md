@@ -21,8 +21,9 @@ reasoning behind each decision.
 > Status: **alpha.** Runs in **pilot mode by default** — value-first: a shared
 > team memory with hybrid search and an activity dashboard, *no enforcement*. The
 > full auth + per-drawer ACL model is built and tested; flip `enforce=true` to turn
-> it on. Deployment (containerisation, Kubernetes) is intentionally not included
-> yet — see [`deploy/README.md`](deploy/README.md).
+> it on. A single-server **Docker** deployment for pilot mode is available —
+> see [`deploy/DOCKER.md`](deploy/DOCKER.md). The Kubernetes/EKS path is still
+> deferred — see [`deploy/README.md`](deploy/README.md).
 
 ## Running modes
 
@@ -105,6 +106,12 @@ mempalace-teams           # pilot mode: auth_mode=open, enforce=false
 # or: python -m mempalace_teams
 ```
 
+Or run it in Docker (single-server pilot, localhost-only, data on a volume):
+
+```bash
+docker compose up -d --build      # see deploy/DOCKER.md
+```
+
 - **MCP endpoint:** `http://HOST:PORT/mcp` — optionally send `X-MP-User` /
   `X-MP-Tenant` headers to attribute writes (defaults are used otherwise).
 - **Dashboard:** open `http://HOST:PORT/dashboard` in a browser to see what's
@@ -143,7 +150,7 @@ src/mempalace_teams/
   audit.py     principal-tagged write audit log
   config.py    env + YAML config (secrets externalised)
 tests/         scoping, verifier, diary/KG/audit, and isolation acceptance tests
-deploy/        deployment notes (Kubernetes target — not built yet)
+deploy/        DOCKER.md (pilot container, built) + README.md (EKS notes, deferred)
 ```
 
 ## License
